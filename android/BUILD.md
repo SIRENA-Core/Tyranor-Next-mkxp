@@ -117,8 +117,13 @@ bash android/collect-artifacts.sh <dest-dir>
 │   ├── readelf-SDL2_mkxp.txt
 │   ├── symbols-mkxp-z.txt
 │   └── symbols-SDL2_mkxp.txt
+├── manifest.json
 └── SHA256SUMS
 ```
+
+收集脚本用 Python 3 生成 `manifest.json`。顶层 `hostApiVersion`、`runtimeDataVersion`、`overlayFormatVersion` 均为整数 `1`。`library`、`size`（字节）和 `sha256` 取自 `stripped/arm64-v8a/libmkxp-z.so`，与 `libraries` 中唯一的主库记录一致。数组按 `name`、`size`、`sha256` 记录两份 stripped 库，仅当本次收集复制了 NDK 的 `libc++_shared.so` 时才追加该库。
+
+主仓导入相同文件时，将这些字段合并到 `engine/src/main/jniLibs/arm64-v8a/libmkxp-z.provenance.json`，保留并核实其他来源信息，不要用清单直接替换完整来源记录。清单回归：`python3 android/tests/test_artifact_manifest.py`。
 
 `verify-artifacts.sh` 校验项：
 

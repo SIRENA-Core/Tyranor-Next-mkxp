@@ -82,12 +82,16 @@ fi
 
 (cd "$STAGE" && sha256sum libmkxp-z.so libSDL2_mkxp.so libmkxp-z.stripped.so libSDL2_mkxp.stripped.so libc++_shared.so 2>/dev/null || true) > "$STAGE/SHA256SUMS"
 
+# Never leave an old release identity alongside partially refreshed libraries.
+rm -f "$DEST/manifest.json"
+manifest_args=()
 cp "$STAGE/libmkxp-z.so" "$DEST/libs/arm64-v8a/libmkxp-z.so"
 cp "$STAGE/libSDL2_mkxp.so" "$DEST/libs/arm64-v8a/libSDL2_mkxp.so"
 cp "$STAGE/libmkxp-z.stripped.so" "$DEST/stripped/arm64-v8a/libmkxp-z.so"
 cp "$STAGE/libSDL2_mkxp.stripped.so" "$DEST/stripped/arm64-v8a/libSDL2_mkxp.so"
 if [[ -f "$STAGE/libc++_shared.so" ]]; then
     cp "$STAGE/libc++_shared.so" "$DEST/libs/arm64-v8a/libc++_shared.so"
+    manifest_args+=(--with-libcxx)
 fi
 cp "$STAGE/summary.txt" "$DEST/evidence/summary.txt"
 cp "$STAGE/readelf-mkxp-z.txt" "$DEST/evidence/readelf-mkxp-z.txt"
@@ -95,6 +99,7 @@ cp "$STAGE/readelf-SDL2_mkxp.txt" "$DEST/evidence/readelf-SDL2_mkxp.txt"
 cp "$STAGE/symbols-mkxp-z.txt" "$DEST/evidence/symbols-mkxp-z.txt"
 cp "$STAGE/symbols-SDL2_mkxp.txt" "$DEST/evidence/symbols-SDL2_mkxp.txt"
 cp "$STAGE/SHA256SUMS" "$DEST/SHA256SUMS"
+python3 "$ROOT/android/write-artifact-manifest.py" "$DEST" "${manifest_args[@]}"
 
 cat "$DEST/SHA256SUMS"
 echo "---"
