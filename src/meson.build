@@ -74,6 +74,7 @@ endif
 
 cmake_override_options = {
     'b_coverage': 'false',
+    'b_staticpic': 'true',
 }
 
 meson_base_options = cmake_override_options + {
@@ -1067,7 +1068,7 @@ if not sdl2_image.found()
         'SDL2IMAGE_PNG_SAVE': true,
         'SDL2IMAGE_PNG_SHARED': false,
         'SDL2IMAGE_JPG_SHARED': false,
-        'SDL2IMAGE_JXL': true,
+        'SDL2IMAGE_JXL': false,
         'SDL2IMAGE_JXL_SHARED': false,
         'SDL2IMAGE_VENDORED': true,
         'SDL2IMAGE_SAMPLES': false,
@@ -1086,10 +1087,6 @@ if not sdl2_image.found()
     sdl2_image = declare_dependency(dependencies: [
         sdl2,
         cmake.subproject('sdl2_image', options: sdl2_image_options).dependency('SDL2_image'),
-        cmake.subproject('sdl2_image', options: sdl2_image_options).dependency('brotlicommon-static'),
-        cmake.subproject('sdl2_image', options: sdl2_image_options).dependency('brotlidec-static'),
-        cmake.subproject('sdl2_image', options: sdl2_image_options).dependency('hwy'),
-        cmake.subproject('sdl2_image', options: sdl2_image_options).dependency('jxl_dec-static'),
     ])
     meson.override_dependency('SDL2_image', sdl2_image, static: true)
 endif
@@ -1152,7 +1149,12 @@ if not fluidsynth.found()
     }
         fluidsynth_options.set_override_option(opt, val)
     endforeach
-    fluidsynth = cmake.subproject('fluidsynth', options: fluidsynth_options).dependency('libfluidsynth')
+    # Android: libfluidsynth is a header-only wrapper around libfluidsynth_OBJ;
+    # the generated Meson target for libfluidsynth hardcodes pic=false, so use
+    # the OBJECT library target (forced PIC by Meson) directly.
+    fluidsynth = cmake.subproject('fluidsynth', options: fluidsynth_options).dependency(
+        host_machine.system() == 'android' ? 'libfluidsynth_OBJ' : 'libfluidsynth'
+    )
     meson.override_dependency('fluidsynth', fluidsynth, static: true)
 endif
 global_dependencies += fluidsynth

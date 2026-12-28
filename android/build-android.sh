@@ -39,6 +39,7 @@ if [[ "$MODE" == "setup" || "$MODE" == "all" ]]; then
         -Dangle=disabled \
         -Dextra_shaders=disabled \
         -Duse_miniffi=false \
+        -Dcjk_fallback_font=true \
         -Dworkdir_current=true \
         -Dalsa=disabled -Djack=disabled -Doss=disabled \
         -Dpipewire=disabled -Dpulseaudio=disabled \

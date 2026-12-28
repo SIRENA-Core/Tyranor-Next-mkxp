@@ -1,0 +1,22 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -290,6 +290,9 @@ target_include_directories ( libfluidsynth-OBJ PRIVATE
+     ${FluidSynth_SOURCE_DIR}/src/bindings
+ )
+ 
++# Tyranor Android: Meson CMake bridge only marks generated static_library PIC
++# when -fPIC appears in compile options.
++target_compile_options ( libfluidsynth-OBJ PRIVATE -fPIC )
++
+ if ( LIBINSTPATCH_SUPPORT )
+     target_link_libraries ( libfluidsynth-OBJ PUBLIC LibInstPatch::libinstpatch )
+ endif ( LIBINSTPATCH_SUPPORT )
+@@ -320,6 +323,8 @@ add_library ( libfluidsynth
+     ${MACOSX_FRAMEWORK_SOURCE_HACK}
+ )
+ 
++target_compile_options ( libfluidsynth PRIVATE -fPIC )
++
+ if ( MACOSX_FRAMEWORK )
+     set_source_files_properties ( ${public_HEADERS}
+          PROPERTIES MACOSX_PACKAGE_LOCATION Headers/fluidsynth
