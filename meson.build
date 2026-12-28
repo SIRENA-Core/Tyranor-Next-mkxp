@@ -103,8 +103,12 @@ endif
 
 global_args += '-DMKXPZ_INIT_GL_LATER'
 
-# Tyranor Android write overlay core (shared with standalone tests)
-global_sources += files('android/platform/overlay.cpp')
+# Tyranor Android write overlay core (Android-only; desktop targets get inline
+# stubs from android/platform/overlay.h and keep building upstream unchanged).
+if host_system == 'android'
+    global_args += '-DMKXPZ_ANDROID_OVERLAY'
+    global_sources += files('android/platform/overlay.cpp')
+endif
 
 subdir('src')
 subdir('binding')

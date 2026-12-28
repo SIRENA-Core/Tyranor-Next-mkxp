@@ -59,7 +59,7 @@ echo "[1b/3] keybindings path test (stub SDL headers)"
 "$TMP/mkxp_jni_callback_test"
 
 echo "[1c/3] write overlay core + UTF-16 INI + Ruby overlay adapter tests"
-"$CXX" -std=gnu++14 -O1 -Wall -Wextra -Wno-unused-parameter \
+"$CXX" -std=gnu++14 -O1 -Wall -Wextra -Wno-unused-parameter -DMKXPZ_ANDROID_OVERLAY \
     android/platform/overlay.cpp android/tests/overlay_test.cpp \
     -o "$TMP/overlay_test"
 "$TMP/overlay_test" | tail -1

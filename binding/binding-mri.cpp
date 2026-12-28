@@ -100,7 +100,9 @@ void audioBindingInit();
 void graphicsBindingInit();
 
 void fileIntBindingInit();
+#ifdef TYRANOR_OVERLAY_ACTIVE
 void overlayBindingInit();
+#endif
 
 #ifdef MKXPZ_MINIFFI
 void MiniFFIBindingInit();
@@ -186,7 +188,9 @@ static void mriBindingInit() {
     graphicsBindingInit();
     
     fileIntBindingInit();
+#ifdef TYRANOR_OVERLAY_ACTIVE
     overlayBindingInit();
+#endif
     
 #ifdef MKXPZ_MINIFFI
     MiniFFIBindingInit();

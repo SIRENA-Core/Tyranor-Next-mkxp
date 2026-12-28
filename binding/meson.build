@@ -24,7 +24,6 @@ binding_source = [files(
     'audio-binding.cpp',
     'module_rpg.cpp',
     'filesystem-binding.cpp',
-    'overlay-binding.cpp',
     'windowvx-binding.cpp',
     'tilemapvx-binding.cpp',
     'http-binding.cpp'
@@ -32,6 +31,10 @@ binding_source = [files(
 
 if get_option('steamworks_path') != ''
     binding_source += files('cusl-binding.cpp')
+endif
+
+if host_system == 'android'
+    binding_source += files('overlay-binding.cpp')
 endif
 
 if miniffi == true

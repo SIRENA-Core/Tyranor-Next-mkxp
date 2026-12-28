@@ -57,6 +57,12 @@
 
 #ifdef __WIN32__
 #include <direct.h>
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
 #endif
 
 struct SDLRWIoContext {

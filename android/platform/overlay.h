@@ -18,12 +18,21 @@
 #ifndef TYRANOR_ANDROID_OVERLAY_H
 #define TYRANOR_ANDROID_OVERLAY_H
 
+/*
+ * Full API is built on Android (MKXPZ_ANDROID_OVERLAY from Meson, or the
+ * compiler's __ANDROID__ for hand-maintained build files) and in the
+ * standalone overlay tests. Other targets get inline stubs below so the
+ * shared engine sources keep compiling for upstream desktop targets.
+ */
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
 #include <string>
 #include <vector>
+
+#if defined(MKXPZ_ANDROID_OVERLAY) || defined(__ANDROID__)
+#define TYRANOR_OVERLAY_ACTIVE 1
 
 namespace tyoverlay {
 
@@ -239,5 +248,148 @@ private:
 };
 
 } // namespace tyoverlay
+#else
+namespace tyoverlay {
+
+/*
+ * Non-Android builds: the Tyranor write overlay is Android-only. Keep the API
+ * surface as inert inline stubs so the shared engine sources compile unchanged
+ * for upstream desktop targets (macOS / Windows / Linux); overlayRoot is never
+ * set on those platforms, so none of these methods are reached at runtime.
+ */
+enum class ErrorCode {
+    Ok = 0,
+    NotFound,
+    AlreadyExists,
+    NotDirectory,
+    IsDirectory,
+    NotEmpty,
+    PermissionDenied,
+    NoSpace,
+    ReadOnly,
+    PathEscape,
+    SymlinkRejected,
+    InvalidArgument,
+    IoError,
+    RecoveryFailed,
+    Unmanaged,
+    Unsupported,
+    FaultInjected,
+    Conflict
+};
+
+inline int errnoForCode(ErrorCode) { return 0; }
+
+class OverlayError : public std::exception {
+public:
+    OverlayError(ErrorCode code, int sysErrno = 0, const std::string &detail = std::string())
+        : code_(code), sysErrno_(sysErrno), detail_(detail) {}
+    ErrorCode code() const { return code_; }
+    int sysErrno() const { return sysErrno_; }
+    const std::string &detail() const { return detail_; }
+    const char *what() const noexcept override { return detail_.c_str(); }
+
+private:
+    ErrorCode code_;
+    int sysErrno_;
+    std::string detail_;
+};
+
+enum OpenFlags {
+    OpenRead = 1 << 0,
+    OpenWrite = 1 << 1,
+    OpenAppend = 1 << 2,
+    OpenCreate = 1 << 3,
+    OpenTruncate = 1 << 4,
+    OpenExclusive = 1 << 5
+};
+
+struct StatInfo {
+    bool exists = false;
+    bool isDirectory = false;
+    bool fromUpper = false;
+    uint64_t size = 0;
+    int64_t mtimeSec = 0;
+    long mtimeNsec = 0;
+};
+
+struct DirEntry {
+    std::string name;
+    bool isDirectory = false;
+    bool fromUpper = false;
+};
+
+class OverlayFile {
+public:
+    ~OverlayFile() {}
+    size_t read(char *, size_t) { return 0; }
+    void write(const char *, size_t) {}
+    uint64_t seek(int64_t, int) { return 0; }
+    uint64_t tell() const { return 0; }
+    void truncate(uint64_t) {}
+    void flush() {}
+    void close() {}
+    bool closed() const { return true; }
+    uint64_t size() const { return 0; }
+    bool readable() const { return false; }
+    bool writable() const { return false; }
+    const std::string &path() const { return path_; }
+
+private:
+    std::string path_;
+};
+
+class Overlay {
+public:
+    Overlay(const std::string &, const std::string &) {}
+    ~Overlay() {}
+    Overlay(const Overlay &) = delete;
+    Overlay &operator=(const Overlay &) = delete;
+
+    bool healthy() const { return false; }
+    ErrorCode healthError() const { return ErrorCode::Unsupported; }
+    std::string healthDetail() const { return std::string(); }
+    bool writeBlocked() const { return true; }
+
+    std::string resolvePath(const std::string &) const { return std::string(); }
+    static std::string normalizeRelative(const std::string &input) { return input; }
+
+    bool exists(const std::string &) { return false; }
+    StatInfo stat(const std::string &) { return StatInfo(); }
+    std::string readFile(const std::string &) { return std::string(); }
+    std::vector<DirEntry> listDirectory(const std::string &) { return std::vector<DirEntry>(); }
+    std::string backingPath(const std::string &, bool * = nullptr) { return std::string(); }
+    std::string logicalPath(const std::string &) { return std::string(); }
+
+    void writeFile(const std::string &, const std::string &, bool = false) {}
+    std::unique_ptr<OverlayFile> openFile(const std::string &, int) { return nullptr; }
+    void truncateFile(const std::string &, uint64_t) {}
+    void makeDirectory(const std::string &, bool = false) {}
+    void removeFile(const std::string &) {}
+    void removeDirectory(const std::string &) {}
+    void removeAll(const std::string &) {}
+    void rename(const std::string &, const std::string &) {}
+
+    std::vector<std::string> whiteouts() const { return std::vector<std::string>(); }
+    std::vector<std::string> opaqueDirectories() const { return std::vector<std::string>(); }
+    bool isWhiteout(const std::string &) const { return false; }
+    bool isOpaque(const std::string &) const { return false; }
+    bool isHidden(const std::string &) { return false; }
+    bool isInternalPath(const std::string &) const { return false; }
+
+    const std::string &rootDir() const { return empty_; }
+    const std::string &lowerRoot() const { return empty_; }
+    const std::string &upperRoot() const { return empty_; }
+    std::string allocateTempPath() { return std::string(); }
+
+    bool retryRecovery() { return false; }
+
+private:
+    std::string empty_;
+};
+
+} // namespace tyoverlay
+#endif
+
 
 #endif // TYRANOR_ANDROID_OVERLAY_H
