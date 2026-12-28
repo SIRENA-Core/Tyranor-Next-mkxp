@@ -25,10 +25,13 @@ uniform lowp int atFrames[nAutotiles];
 void main()
 {
     vec2 tex = texCoord;
-    lowp int atIndex = int(tex.y / autotileH);
 
     lowp int pred = int(tex.x <= atAreaW && tex.y <= atAreaH);
-    lowp int frame = int(aniIndex - atFrames[atIndex] * (aniIndex / atFrames[atIndex]));
+    /* Tileset tiles live below atAreaH; clamp the index so atFrames[] is never
+     * read out of bounds (undefined on Adreno GLES, breaks tileset sampling). */
+    lowp int atIndex = pred == 1 ? int(tex.y / autotileH) : 0;
+    lowp int frames = atFrames[atIndex];
+    lowp int frame = frames > 0 ? int(aniIndex - frames * (aniIndex / frames)) : 0;
     lowp int row = frame / 8;
     lowp int col = frame - 8 * row;
     tex.x += atAniOffsetX * float(col * pred);
