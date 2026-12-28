@@ -58,6 +58,21 @@ echo "[1b/3] keybindings path test (stub SDL headers)"
     -o "$TMP/mkxp_jni_callback_test"
 "$TMP/mkxp_jni_callback_test"
 
+echo "[1c/3] write overlay core + UTF-16 INI + Ruby overlay adapter tests"
+"$CXX" -std=gnu++14 -O1 -Wall -Wextra -Wno-unused-parameter \
+    android/platform/overlay.cpp android/tests/overlay_test.cpp \
+    -o "$TMP/overlay_test"
+"$TMP/overlay_test" | tail -1
+"$CXX" -std=c++14 -O1 -Wall -Wextra -Wno-unused-parameter \
+    -I src android/tests/iniconfig_utf16_test.cpp src/util/iniconfig.cpp \
+    -o "$TMP/iniconfig_utf16_test"
+"$TMP/iniconfig_utf16_test"
+if command -v ruby >/dev/null 2>&1; then
+    ruby android/tests/overlay_binding_mock_test.rb | tail -1
+else
+    echo "ruby not found; skipped overlay_binding_mock_test.rb"
+fi
+
 echo "[2/3] host engine bridge tests (fake engine entry)"
 "$CXX" -std=c++14 -pthread -Wall -Wextra \
     -I src -I android/platform \
