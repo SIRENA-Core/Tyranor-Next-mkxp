@@ -386,8 +386,10 @@ public final class MkxpActivity extends SDLActivity {
         inputSink.setViewportSize(surfaceState.width(), surfaceState.height());
         final String gameId = valueOrDefault(intent.getStringExtra(LaunchContract.ROOT_URI),
                 spec.gameRoot);
+        // mkxp-z has no native touch-to-key mapping (RGSS Input only reads keys and
+        // controller buttons), so the editable virtual pad is on by default for it.
         remap = InputRemapController.Companion.install(this, inputLayer, gameId,
-                EngineThemeColors.fromIntent(intent), inputSink, false);
+                EngineThemeColors.fromIntent(intent), inputSink, true);
         maybeAttachSurface();
         maybeStartEngine();
     }

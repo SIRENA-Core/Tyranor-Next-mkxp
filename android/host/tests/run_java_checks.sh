@@ -56,20 +56,24 @@ if [ -z "$ANDROID_JAR" ]; then
         "${ANDROID_SDK_ROOT:-}" \
         "$HOME/Android/Sdk" \
         "$HOME/AppData/Local/Android/Sdk"; do
-        if [ -n "$base" ] && [ -f "$base/platforms/android-37.2/android.jar" ]; then
-            ANDROID_JAR="$base/platforms/android-37.2/android.jar"
-            break
-        fi
+        for api in android-37.2 android-36 android-37.0; do
+            if [ -n "$base" ] && [ -f "$base/platforms/$api/android.jar" ]; then
+                ANDROID_JAR="$(to_native "$base/platforms/$api/android.jar")"
+                break
+            fi
+        done
+        [ -n "$ANDROID_JAR" ] && break
     done
 fi
 
 if [ -n "$ANDROID_JAR" ] && [ -f "$ANDROID_JAR" ]; then
     echo "[2/2] Activity compile-only check against main-repo stubs"
-    "$JAVAC" --release 17 -cp "$ANDROID_JAR" -d "$TMP/stub" \
+    STUB_DIR="$(to_native "$TMP/stub")"
+    "$JAVAC" --release 17 -cp "$ANDROID_JAR" -d "$STUB_DIR" \
         $(find android/host/tests/compile_stubs -name '*.java') \
         android/host/java/com/core/mkxp/*.java
     STUB_CP="$(to_native "$TMP/stub")"
-    "$JAVAC" --release 17 -cp "$STUB_CP$CP_SEP$ANDROID_JAR" -d "$TMP/stub" \
+    "$JAVAC" --release 17 -cp "$STUB_CP$CP_SEP$ANDROID_JAR" -d "$STUB_DIR" \
         android/host/tests/com/core/mkxp/MkxpInputSinkTest.java
     "$JAVA" -cp "$STUB_CP$CP_SEP$ANDROID_JAR" com.core.mkxp.MkxpInputSinkTest
     echo "Java compile-only check: OK"
