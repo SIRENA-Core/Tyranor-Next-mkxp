@@ -7,6 +7,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT"
 JAVAC="${JAVAC:-javac}"
 JAVA="${JAVA:-java}"
+# Windows JDK (Git Bash / MSYS) expects ';' between classpath entries.
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        CP_SEP=';'
+        # Windows javac/java do not understand MSYS '/tmp' paths; convert the
+        # classpath directories to native paths before joining them.
+        to_native() { cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; }
+        ;;
+    *)
+        CP_SEP=':'
+        to_native() { printf '%s' "$1"; }
+        ;;
+esac
 TMP="${TMPDIR:-/tmp}/mkxp-java-checks"
 rm -rf "$TMP"
 mkdir -p "$TMP/logic" "$TMP/stub"
@@ -55,9 +68,10 @@ if [ -n "$ANDROID_JAR" ] && [ -f "$ANDROID_JAR" ]; then
     "$JAVAC" --release 17 -cp "$ANDROID_JAR" -d "$TMP/stub" \
         $(find android/host/tests/compile_stubs -name '*.java') \
         android/host/java/com/core/mkxp/*.java
-    "$JAVAC" --release 17 -cp "$TMP/stub:$ANDROID_JAR" -d "$TMP/stub" \
+    STUB_CP="$(to_native "$TMP/stub")"
+    "$JAVAC" --release 17 -cp "$STUB_CP$CP_SEP$ANDROID_JAR" -d "$TMP/stub" \
         android/host/tests/com/core/mkxp/MkxpInputSinkTest.java
-    "$JAVA" -cp "$TMP/stub:$ANDROID_JAR" com.core.mkxp.MkxpInputSinkTest
+    "$JAVA" -cp "$STUB_CP$CP_SEP$ANDROID_JAR" com.core.mkxp.MkxpInputSinkTest
     echo "Java compile-only check: OK"
 else
     echo "android.jar not found; skipped Activity stub compile (set ANDROID_JAR)"
