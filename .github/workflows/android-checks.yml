@@ -1,33 +1,40 @@
 name: Android host checks
 
 on:
+  workflow_call:
+  workflow_dispatch:
   push:
     branches: [tyn, tyranor-integration]
   pull_request:
-    branches: [tyn]
-  workflow_dispatch:
+    branches: [tyn-dev]
 
 permissions:
   contents: read
 
 jobs:
   host-checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install host tools
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install host tools and Android compile checks
         run: |
           sudo apt-get update
           sudo apt-get install -y g++ ruby
-      - name: Native host checks (contract, bridge, pause, overlay, UTF-16 INI, Ruby adapter mock)
+          bash android/ci/install-sdk.sh
+      - name: Native host checks and NDK compile checks
         run: bash android/tests/run_native_checks.sh
-      - name: Java host logic tests
+      - name: Java host logic and Activity stub compile
         run: bash android/host/tests/run_java_checks.sh
-      - name: Fixture consistency
+      - name: Runtime manifest and fixture consistency
         run: |
+          python3 android/tests/test_artifact_manifest.py
           python3 android/probe/tools/build_rgss_fixtures.py --check
           python3 android/probe/tools/verify_fixtures.py
           python3 android/probe/tools/ruby_marshal.py

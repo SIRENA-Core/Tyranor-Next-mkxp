@@ -1,0 +1,50 @@
+name: Android stable release
+
+on:
+  pull_request:
+    branches: [tyn]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'tyn-dev' && github.sha == github.event.pull_request.merge_commit_sha
+    uses: ./.github/workflows/android-build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency: android-release-${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: release
+      - name: Verify assets and publish the exact merge commit
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS
+          jq -e --arg sha "$GITHUB_SHA" '.sourceCommit == $sha' manifest.json
+          tag="native-arm64-${GITHUB_SHA:0:12}-${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --json tagName; then
+            echo "::error::Release $tag already exists; refusing to overwrite"
+            exit 1
+          fi
+          if ! gh api "repos/$GH_REPO/git/refs" --method POST --silent \
+              -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"; then
+            # A retry may find the exact tag left by a failed upload.
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          fi
+          gh release create "$tag" --verify-tag --title "$tag" \
+            --notes "Android arm64-v8a / API 26. Source: $GITHUB_SHA. Build: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" \
+            libmkxp-z.so libSDL2_mkxp.so libc++_shared.so manifest.json SHA256SUMS \
+            mkxp-symbols.zip mkxp-source.tar.xz

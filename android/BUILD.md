@@ -172,7 +172,21 @@ python android/probe/tools/verify_fixtures.py
 python android/probe/tools/ruby_marshal.py
 ```
 
-## 7. 产物与限制
+## 7. GitHub Actions
+
+| 事件 | 结果 |
+| --- | --- |
+| 推送 `tyn-dev`、PR 目标 `tyn`（打开、重新打开、更新）、手动运行 `Android development build` | 先检查，再交叉编译；仅生成 14 天 Artifact，不写 Release |
+| 同仓 `tyn-dev` → `tyn` PR 已合并且当前 SHA 等于合并提交 | 使用合并后的源码重新检查与构建；成功后独立发布任务创建 `native-arm64-<12 位提交>-<run_number>` 标签和正式 Release |
+| 直接推送 `tyn`、`tyranor-integration` 或 PR 目标 `tyn-dev` | 仅 Android 宿主检查；不发布 |
+| 未合并关闭、其他来源分支合入 | 不发布 |
+
+- `android-dev.yml`、`android-release.yml` 共用 `android-build.yml` → `android-checks.yml`。`autobuild.yml` 仍处理上游桌面分支。仓库须启用 Actions 并允许发布任务使用 `contents: write`；其余任务只读。新工作流首次进入默认分支前，手动触发入口可能不可用，先用 `tyn-dev` 推送验收。
+- Ubuntu 24.04、JDK 17、Android 平台 37.2、NDK r30；交叉编译宿主 Python 3.12、Ruby 3.3、Meson 1.10.1、Ninja 1.13.0、CMake 4.2.3。只缓存 Meson `subprojects/packagecache` 下载目录，不恢复旧 build 目录。Meson 失败时查看 `meson-logs-*`。
+- 从 Actions 运行摘要下载 `mkxp-android-arm64-<完整 SHA>-<attempt>`。解压后运行 `sha256sum --check --strict SHA256SUMS`，核对 `manifest.json` 的 `sourceCommit`、三项兼容版本和三库身份。发行文件为两个 stripped 库及 NDK `libc++_shared.so`；`mkxp-symbols.zip` 保存未剥离的两库与 ELF 证据，`mkxp-source.tar.xz` 含提交源码 `mkxp-z/`、依赖缓存和应用补丁后的 SDL_image 快照 `dependencies/`。不要把已打补丁的快照直接覆盖到 Meson 源目录再次打补丁。
+- 只有同一次运行的构建产物会进入发布任务。重跑不会覆盖已有 Release；若上传中断，先检查草稿和标签，标签必须仍指向同一提交。CI 不修改 Tyranor 主仓，不自动替换用户设备内核。正式采用前仍需核对主仓宿主、SDL、Ruby 资源、覆盖层兼容性及真机行为。
+
+## 8. 产物与限制
 
 - 上述校验为静态编译、ELF 符号/对齐检查与宿主机回归，不构成真机安装、游戏兼容性、音频/输入/生命周期验收。
 - 独立 SDL2 的 `DT_NEEDED` 可能包含 NDK 的 `libstdc++.so` 桩；主库静态链接 libc++，probe APK 额外携带 `libc++_shared.so`。

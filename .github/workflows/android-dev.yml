@@ -1,0 +1,19 @@
+name: Android development build
+
+on:
+  push:
+    branches: [tyn-dev]
+  pull_request:
+    branches: [tyn]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-dev-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/android-build.yml

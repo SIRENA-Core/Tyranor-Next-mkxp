@@ -21,7 +21,9 @@ export PYTHONPATH="$LOCAL_PREFIX/usr/lib/python3/dist-packages${PYTHONPATH:+:$PY
 # stdlib and architecture extension directories on RUBYLIB.
 HOST_RUBYLIB="${MKXP_HOST_RUBYLIB:-$LOCAL_PREFIX/usr/lib/ruby/3.3.0:$LOCAL_PREFIX/usr/lib/x86_64-linux-gnu/ruby/3.3.0}"
 export RUBYLIB="$HOST_RUBYLIB${RUBYLIB:+:$RUBYLIB}"
-export BISON_PKGDATADIR="$LOCAL_PREFIX/usr/share/bison"
+if [[ -d "$LOCAL_PREFIX/usr/share/bison" ]]; then
+    export BISON_PKGDATADIR="$LOCAL_PREFIX/usr/share/bison"
+fi
 # Ruby's extension sub-makes inherit LD from the environment; its top-level
 # Makefile sets LD=false for static Ruby, so point sub-makes at the NDK driver.
 export LD="aarch64-linux-android26-clang -shared"
