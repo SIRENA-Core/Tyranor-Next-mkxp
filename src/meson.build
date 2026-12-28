@@ -57,6 +57,20 @@ cmake_base_options = {
     'CMAKE_BUILD_TYPE': 'Custom',
     'CMAKE_EXE_LINKER_FLAGS': run_command(quotetool, common.get_variable('c_linker_flags'), check: true).stdout().strip(),
 }
+if host_system == 'android'
+    android_ndk = run_command(python, '-c', 'import os; print(os.environ.get("ANDROID_NDK_HOME") or os.environ.get("ANDROID_NDK_ROOT") or os.environ.get("ANDROID_NDK") or "")', check: true).stdout().strip()
+    if android_ndk == ''
+        error('ANDROID_NDK_HOME must point at the Android NDK for Android CMake subprojects')
+    endif
+    cmake_base_options = cmake_base_options + {
+        'CMAKE_SYSTEM_VERSION': '26',
+        'ANDROID_ABI': 'arm64-v8a',
+        'ANDROID_PLATFORM': 'android-26',
+        'ANDROID_NDK': android_ndk,
+        'CMAKE_ANDROID_NDK': android_ndk,
+        'CMAKE_POSITION_INDEPENDENT_CODE': 'TRUE',
+    }
+endif
 
 cmake_override_options = {
     'b_coverage': 'false',
@@ -97,9 +111,15 @@ endif
 meson.add_dist_script(python, files('../distscript.py'), get_option('dist_subprojects'), distscript_vcs_command)
 global_dependencies += declare_dependency(sources: git_hash_file)
 
-gl = dependency('gl', allow_fallback: false, required: get_option('gl_system').disable_auto_if(default_system_disabled).enable_auto_if(default_system_enabled))
-if not gl.found()
-    gl = subproject('mesa', default_options: meson_base_options).get_variable('gl')
+if host_system == 'android'
+    # Android provides OpenGL ES headers through the NDK sysroot and loads
+    # GLES/EGL through SDL; there is no pkg-config `gl` and no Mesa fallback.
+    gl = declare_dependency()
+else
+    gl = dependency('gl', allow_fallback: false, required: get_option('gl_system').disable_auto_if(default_system_disabled).enable_auto_if(default_system_enabled))
+    if not gl.found()
+        gl = subproject('mesa', default_options: meson_base_options).get_variable('gl')
+    endif
 endif
 
 libiconv = dependency('iconv', allow_fallback: false, required: get_option('iconv_system').disable_auto_if(default_system_disabled).enable_auto_if(default_system_enabled))
@@ -333,7 +353,7 @@ if not sdl2.found() or not sdl2main.found()
         endif
     endif
 
-    spirv_headers_source_dir = subproject('spirv-headers', default_options: meson_base_options).get_variable('spirv_headers_source_dir')
+    spirv_headers_source_dir = have_angle ? subproject('spirv-headers', default_options: meson_base_options).get_variable('spirv_headers_source_dir') : ''
 
     if have_angle
         have_angle_vulkan = get_option('angle_vulkan').allowed()
@@ -452,7 +472,7 @@ if not sdl2.found() or not sdl2main.found()
         'use_filesystem': 'enabled',
         'use_joystick': 'enabled',
         'use_haptic': 'disabled',
-        'use_hidapi': 'disabled',
+        'use_hidapi': host_system == 'android' ? 'auto' : 'disabled',
         'use_loadso': 'enabled',
         'use_locale': 'disabled',
         'use_render': 'enabled',
@@ -465,7 +485,7 @@ if not sdl2.found() or not sdl2main.found()
         'use_video_x11': is_unix ? 'enabled' : 'disabled',
         'use_video_wayland': is_unix ? 'enabled' : 'disabled',
         'use_video_wayland_libdecor': is_unix ? 'enabled' : 'disabled',
-        'use_video_opengl': 'enabled',
+        'use_video_opengl': host_system == 'android' ? 'disabled' : 'enabled',
         'use_video_openglesv2': 'enabled',
         'use_video_vulkan': 'disabled',
         'use_video_offscreen': 'disabled',
@@ -473,6 +493,10 @@ if not sdl2.found() or not sdl2main.found()
         'system_iconv': 'enabled',
         'angle': have_angle ? 'enabled' : 'disabled',
     }
+    if host_system == 'android'
+        # Keep SDL2 as its own shared object for the official Android backend.
+        sdl2_options = sdl2_options + {'default_library': 'shared'}
+    endif
     sdl2main = declare_dependency(dependencies: [
         subproject('sdl2', default_options: sdl2_options).get_variable('sdl2main_dep'),
         host_system in ['windows', 'cygwin'] ? meson.get_compiler('c').find_library('mingw32') : [],
@@ -1231,6 +1255,7 @@ endif
 main_source = files(
     'main.cpp',
     'config.cpp',
+    'host_hooks.cpp',
     'eventthread.cpp',
     'settingsmenu.cpp',
     'sharedstate.cpp',

@@ -78,6 +78,10 @@ struct Config {
     } integerScaling;
     
     std::string gameFolder;
+    /* Tyranor overlay: when non-empty, enables the per-game write overlay
+     * rooted at this directory; the game directory (gameFolder/cwd) is the
+     * read-only lower layer. */
+    std::string overlayRoot;
     bool manualFolderSelect;
     
     bool anyAltToggleFS;
@@ -115,6 +119,8 @@ struct Config {
     std::vector<std::string> preloadScripts;
     std::vector<std::string> postloadScripts;
     std::vector<std::string> rtps;
+    /* Tyranor Android host: managed read-only font roots mounted after RTP. */
+    std::vector<std::string> fontRoots;
     std::vector<std::string> patches;
     
     std::vector<std::string> fontSubs;
@@ -177,6 +183,23 @@ struct Config {
     bool fontIsSolid(const char *fontName) const;
     
     void read(int argc, char *argv[]);
+    /*
+     * Tyranor Android host entry: applies only whitelisted managed options
+     * (validated by android/platform/mkxp_managed_config.cpp), never reads the
+     * game's mkxp.json or the userConfPath override, and forces host-owned
+     * paths and security flags.
+     */
+    void readManaged(const json5pp::value &managedOptions,
+                     const std::string &gameRoot_,
+                     const std::string &overlayRoot_,
+                     int rgssVersion_,
+                     const std::string &windowTitle_,
+                     const std::vector<std::string> &rtpRoots_,
+                     const std::vector<std::string> &fontRoots_,
+                     const std::vector<std::string> &preloadScripts_,
+                     const std::vector<std::string> &rubyLoadpaths_);
+    void applyPreIniOptions(json5pp::value &optsJ);
+    void applyPostIniOptions(json5pp::value &optsJ);
     void readGameINI();
 };
 

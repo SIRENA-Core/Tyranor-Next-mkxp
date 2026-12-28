@@ -1,0 +1,20 @@
+# Tyranor mkxp-z: SDL2's official Android Java backend (HIDDeviceManager) calls
+# the hidapi JNI functions implemented in src/hidapi/android/hid.cpp. The
+# wrapdb meson build only adds cxx_sources on WinRT/Haiku (and cxx_sources
+# contains other platform backends unconditionally), so Android needs to add
+# only hid.cpp and enable the C++ language.
+
+--- a/meson.build
++++ b/meson.build
+@@ -1168,7 +1168,10 @@
+     all_sources += [objc_sources]
+ endif
+ 
+-if platform_is_winrt or platform_is_haiku
++if platform_is_android
++    add_languages('cpp', native: false)
++    all_sources += files('src/hidapi/android/hid.cpp')
++elif platform_is_winrt or platform_is_haiku
+     add_languages('cpp', native: false)
+     all_sources += [cxx_sources]
+ endif

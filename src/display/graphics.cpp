@@ -44,6 +44,7 @@
 #include "util.h"
 #include "input.h"
 #include "sprite.h"
+#include "host_hooks.h"
 
 #include <SDL.h>
 #include <SDL_image.h>
@@ -51,6 +52,12 @@
 #include <SDL_video.h>
 #include <SDL_mutex.h>
 #include <SDL_thread.h>
+
+#if defined(__ANDROID__)
+/* Exported by the mkxp SDL2 Android patch; the fallback declaration keeps
+ * older M0 SDL2 headers buildable. */
+extern "C" int SDL_GL_SwapWindowWithResult(SDL_Window *window);
+#endif
 
 #ifdef MKXPZ_STEAM
 #include "steamshim_child.h"
@@ -1036,6 +1043,7 @@ private:
         GLMeta::blitBeginScreen(screenSize, scaleIsSpecial);
         GLMeta::blitSource(source, scaleIsSpecial);
 
+        bool swapSucceeded = true;
         for (size_t repaintCount = 1; repaintCount-- > 0;) {
             mkxp_angle_direct3d_resize_callback = [&]() {
                 // We need to repaint the screen twice after the game window's size changes if we're using one of ANGLE's Direct3D backends (probably because of double buffering).
@@ -1043,11 +1051,23 @@ private:
             };
             FBO::clear();
             metaBlitBufferFlippedScaled(args...);
+#ifdef __ANDROID__
+            /* SDL2's public SDL_GL_SwapWindow() discards the EGL swap result.
+             * The mkxp Android SDL2 patch exports SDL_GL_SwapWindowWithResult()
+             * so a failed swap never counts as a presented game frame. */
+            swapSucceeded = SDL_GL_SwapWindowWithResult(threadData->window) == 0;
+#else
             SDL_GL_SwapWindow(threadData->window);
+#endif
             mkxp_angle_direct3d_resize_callback = nullptr;
         }
 
         GLMeta::blitEnd();
+
+        /* Tyranor Android host: only a real, successfully presented game frame
+         * (never the init clear or a failed swap) is reported. */
+        if (swapSucceeded)
+            mkxp_host_hooks::notifyFramePresented(threadData->window);
 
         ++frameCount;
         threadData->ethread->notifyFrame();

@@ -23,6 +23,7 @@
 
 #include "util.h"
 #include "filesystem.h"
+#include "android/platform/overlay.h"
 #include "graphics.h"
 #include "input.h"
 #include "audio.h"
@@ -40,6 +41,7 @@
 
 #include <unistd.h>
 #include <stdio.h>
+#include <memory>
 #include <string>
 #include <chrono>
 
@@ -67,6 +69,7 @@ struct SharedStatePrivate
 	Scene *screen;
 
 	FileSystem fileSystem;
+	std::unique_ptr<tyoverlay::Overlay> overlay;
 
 	EventThread &eThread;
 	RGSSThreadData &rtData;
@@ -121,6 +124,50 @@ struct SharedStatePrivate
 	{
         
         startupTime = std::chrono::steady_clock::now();
+
+		/* Tyranor Android write overlay: the game directory (current working
+		 * directory after Config::read) is the read-only lower layer. */
+		if (!config.overlayRoot.empty()) {
+			std::string overlayRoot = mkxp_fs::normalizePath(config.overlayRoot.c_str(), 0, 1);
+			std::string lowerRoot = mkxp_fs::getCurrentDirectory();
+			try {
+				overlay.reset(new tyoverlay::Overlay(overlayRoot, lowerRoot));
+			} catch (const tyoverlay::OverlayError &e) {
+				overlay.reset();
+				Exception::Type type = Exception::MKXPError;
+				const char *message = "Overlay initialization failed";
+				switch (e.code()) {
+				case tyoverlay::ErrorCode::NoSpace:
+					type = Exception::IOError;
+					message = "Overlay initialization failed: no space left";
+					break;
+				case tyoverlay::ErrorCode::PermissionDenied:
+				case tyoverlay::ErrorCode::ReadOnly:
+					type = Exception::IOError;
+					message = "Overlay initialization failed: permission denied";
+					break;
+				case tyoverlay::ErrorCode::NotFound:
+				case tyoverlay::ErrorCode::InvalidArgument:
+				case tyoverlay::ErrorCode::PathEscape:
+				case tyoverlay::ErrorCode::SymlinkRejected:
+				case tyoverlay::ErrorCode::Unmanaged:
+				case tyoverlay::ErrorCode::Unsupported:
+					message = "Overlay initialization failed: invalid overlay root";
+					break;
+				default:
+					break;
+				}
+				throw Exception(type, "%s", message);
+			} catch (const std::exception &) {
+				overlay.reset();
+				throw Exception(Exception::MKXPError, "Overlay initialization failed");
+			}
+			if (!overlay->healthy()) {
+				overlay.reset();
+				throw Exception(Exception::MKXPError, "Overlay recovery failed");
+			}
+			fileSystem.attachOverlay(overlay.get());
+		}
         
 		/* Shaders have been compiled in ShaderSet's constructor */
 		if (gl.ReleaseShaderCompiler)
@@ -143,6 +190,10 @@ struct SharedStatePrivate
 
 		for (size_t i = 0; i < config.rtps.size(); ++i)
 			fileSystem.addPath(config.rtps[i].c_str());
+
+		/* Tyranor Android host: managed read-only font roots are lowest-priority fallbacks. */
+		for (size_t i = 0; i < config.fontRoots.size(); ++i)
+			fileSystem.addPath(config.fontRoots[i].c_str());
 
 		if (config.pathCache)
 			fileSystem.createPathCache();
@@ -250,6 +301,11 @@ GSATT(SharedMidiState&, midiState)
 void SharedState::setBindingData(void *data)
 {
 	p->bindingData = data;
+}
+
+tyoverlay::Overlay *SharedState::overlay() const
+{
+	return p->overlay.get();
 }
 
 void SharedState::ensureQuadIBO(size_t minSize)
@@ -395,11 +451,20 @@ SharedState::SharedState(RGSSThreadData *threadData)
 		// then just return
 		if (rtData().rqTerm)
 			return;
-		
+
 		delete p;
+		p = 0;
 		SharedState::instance = 0;
-		
+
 		throw exc;
+	}
+	catch (const std::exception &)
+	{
+		delete p;
+		p = 0;
+		SharedState::instance = 0;
+
+		throw Exception(Exception::MKXPError, "Engine initialization failed");
 	}
 }
 

@@ -1,0 +1,15 @@
+# Tyranor mkxp-z: Android cross builds use the Meson-provided SDL2 and
+# FreeType 2.14.3 with BUILD_SHARED_LIBS=false. SDL_ttf 2.0.18's Android
+# branch instead hardcodes a SHARED target and bundles its own non-PIC
+# FreeType 2.10.4, which the Meson CMake bridge cannot link. Skip that branch
+# so Android uses the same static path as other platforms.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -12,7 +12,7 @@ project(SDL_ttf C)
+ 
+-if (ANDROID)
++if (FALSE)
+     option(TTF_WITH_HARFBUZZ "use harfbuzz to improve text shaping" OFF)
+ 
+     add_library(SDL2_ttf SHARED)

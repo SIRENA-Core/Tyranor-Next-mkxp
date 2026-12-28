@@ -1,0 +1,11 @@
+{
+  "rgssVersion": 1,
+  "customScript": "probe.rb",
+  "windowTitle": "mkxp-z Android M0 probe",
+  "dataPathOrg": "tyranor",
+  "dataPathApp": "mkxpprobe",
+  "pathCache": false,
+  "enableSettings": false,
+  "enableReset": false,
+  "fixedFramerate": 30
+}

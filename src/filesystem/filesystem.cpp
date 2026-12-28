@@ -21,6 +21,8 @@
 
 #include "filesystem.h"
 
+#include "android/platform/overlay.h"
+
 #include "util/boost-hash.h"
 #include "util/debugwriter.h"
 #include "util/exception.h"
@@ -34,14 +36,23 @@
 #include <physfs.h>
 
 #include <algorithm>
+#include <errno.h>
+#include <fcntl.h>
+#include <set>
 #include <stack>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #include <vector>
 
 #ifdef __APPLE__
 #include <iconv.h>
+#endif
+
+#ifdef __ANDROID__
+#include <SDL_system.h>
 #endif
 
 #ifdef __WIN32__
@@ -265,7 +276,145 @@ static void strTolower(std::string &str) {
     str[i] = tolower(str[i]);
 }
 
+static std::string strLower(std::string str) {
+  strTolower(str);
+  return str;
+}
+
 const Uint32 SDL_RWOPS_PHYSFS = SDL_RWOPS_UNKNOWN + 10;
+const Uint32 SDL_RWOPS_OVERLAY = SDL_RWOPS_UNKNOWN + 11;
+
+namespace {
+
+struct OverlayRWopsCtx {
+  int fd;
+  Sint64 size;
+  bool freeOnClose;
+};
+
+Sint64 overlayRWopsSize(SDL_RWops *ops) {
+  OverlayRWopsCtx *ctx = static_cast<OverlayRWopsCtx *>(ops->hidden.unknown.data1);
+  return ctx ? ctx->size : -1;
+}
+
+Sint64 overlayRWopsSeek(SDL_RWops *ops, int64_t offset, int whence) {
+  OverlayRWopsCtx *ctx = static_cast<OverlayRWopsCtx *>(ops->hidden.unknown.data1);
+  if (!ctx)
+    return -1;
+  Sint64 base = 0;
+  switch (whence) {
+  case RW_SEEK_SET:
+    base = 0;
+    break;
+  case RW_SEEK_CUR:
+    base = ::lseek(ctx->fd, 0, SEEK_CUR);
+    break;
+  case RW_SEEK_END:
+    base = ctx->size;
+    break;
+  default:
+    return -1;
+  }
+  Sint64 target = base + offset;
+  if (target < 0 || target > ctx->size)
+    return -1;
+  if (::lseek(ctx->fd, (off_t)target, SEEK_SET) < 0)
+    return -1;
+  return target;
+}
+
+size_t overlayRWopsRead(SDL_RWops *ops, void *ptr, size_t size, size_t maxnum) {
+  OverlayRWopsCtx *ctx = static_cast<OverlayRWopsCtx *>(ops->hidden.unknown.data1);
+  if (!ctx || size == 0 || maxnum == 0)
+    return 0;
+  size_t want = size * maxnum;
+  size_t got = 0;
+  char *dst = static_cast<char *>(ptr);
+  while (got < want) {
+    ssize_t n = ::read(ctx->fd, dst + got, want - got);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      break;
+    }
+    if (n == 0)
+      break;
+    got += (size_t)n;
+  }
+  return got / size;
+}
+
+size_t overlayRWopsWrite(SDL_RWops *, const void *, size_t, size_t) {
+  return 0;
+}
+
+int overlayRWopsClose(SDL_RWops *ops) {
+  OverlayRWopsCtx *ctx = static_cast<OverlayRWopsCtx *>(ops->hidden.unknown.data1);
+  if (!ctx)
+    return -1;
+  bool freeOnClose = ctx->freeOnClose;
+  if (ctx->fd >= 0)
+    ::close(ctx->fd);
+  delete ctx;
+  ops->hidden.unknown.data1 = 0;
+  if (freeOnClose)
+    SDL_FreeRW(ops);
+  return 0;
+}
+
+bool openOverlayReadOps(SDL_RWops &ops, const std::string &absPath, bool freeOnClose) {
+  int fd = ::open(absPath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0)
+    return false;
+  struct stat st;
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    ::close(fd);
+    return false;
+  }
+  OverlayRWopsCtx *ctx = new OverlayRWopsCtx();
+  ctx->fd = fd;
+  ctx->size = (Sint64)st.st_size;
+  ctx->freeOnClose = freeOnClose;
+  ops.size = overlayRWopsSize;
+  ops.seek = overlayRWopsSeek;
+  ops.read = overlayRWopsRead;
+  ops.write = overlayRWopsWrite;
+  ops.close = overlayRWopsClose;
+  ops.type = SDL_RWOPS_OVERLAY;
+  ops.hidden.unknown.data1 = ctx;
+  return true;
+}
+
+bool matchOpenReadBase(const std::string &fname, const std::string &base, bool ci) {
+  if (fname.size() < base.size())
+    return false;
+  if (ci) {
+    if (strLower(fname.substr(0, base.size())) != strLower(base))
+      return false;
+  } else {
+    if (fname.compare(0, base.size(), base) != 0)
+      return false;
+  }
+  if (fname.size() > base.size()) {
+    char last = fname[base.size()];
+    if (last != '.' && last != '\0')
+      return false;
+  }
+  return true;
+}
+
+void throwOverlayException(const tyoverlay::OverlayError &e, const char *filename) {
+  if (e.code() == tyoverlay::ErrorCode::RecoveryFailed)
+    throw Exception(Exception::IOError, "Overlay recovery failed");
+  if (e.code() == tyoverlay::ErrorCode::NoSpace)
+    throw Exception(Exception::IOError, "Overlay: no space left");
+  if (e.code() == tyoverlay::ErrorCode::PermissionDenied ||
+      e.code() == tyoverlay::ErrorCode::ReadOnly)
+    throw Exception(Exception::IOError, "Overlay: permission denied");
+  throw Exception(Exception::NoFileError, "%s", filename);
+}
+
+} // namespace
 
 struct FileSystemPrivate {
   /* Maps: lower case full filepath,
@@ -278,6 +427,9 @@ struct FileSystemPrivate {
   /* This is for compatibility with games that take Windows'
    * case insensitivity for granted */
   bool havePathCache;
+
+  /* Optional Tyranor write overlay (not owned). */
+  tyoverlay::Overlay *overlay;
 };
 
 static void throwPhysfsError(const char *desc) {
@@ -295,7 +447,16 @@ static void throwPhysfsError(const char *desc) {
 }
 
 FileSystem::FileSystem(const char *argv0, bool allowSymlinks) {
+#ifdef __ANDROID__
+  /* PhysicsFS on Android expects a PHYSFS_AndroidInit pointer as argv0
+   * instead of the executable path. */
+  PHYSFS_AndroidInit androidInit;
+  androidInit.jnienv = SDL_AndroidGetJNIEnv();
+  androidInit.context = SDL_AndroidGetActivity();
+  if (PHYSFS_init(reinterpret_cast<const char *>(&androidInit)) == 0)
+#else
   if (PHYSFS_init(argv0) == 0)
+#endif
     throwPhysfsError("Error initializing PhysFS");
 
   /* One error (=return 0) turns the whole product to 0 */
@@ -311,6 +472,7 @@ FileSystem::FileSystem(const char *argv0, bool allowSymlinks) {
 
   p = new FileSystemPrivate;
   p->havePathCache = false;
+  p->overlay = 0;
 
   if (allowSymlinks)
     PHYSFS_permitSymbolicLinks(1);
@@ -321,6 +483,14 @@ FileSystem::~FileSystem() {
 
   if (PHYSFS_deinit() == 0)
     Debug() << "PhyFS failed to deinit.";
+}
+
+void FileSystem::attachOverlay(tyoverlay::Overlay *overlay) {
+  p->overlay = overlay;
+}
+
+tyoverlay::Overlay *FileSystem::overlay() const {
+  return p->overlay;
 }
 
 void FileSystem::addPath(const char *path, const char *mountpoint, bool reload) {
@@ -354,6 +524,7 @@ void FileSystem::removePath(const char *path, bool reload) {
 
 struct CacheEnumData {
   FileSystemPrivate *p;
+  tyoverlay::Overlay *overlay;
   std::stack<std::vector<std::string> *> fileLists;
 
 #ifdef __APPLE__
@@ -361,7 +532,7 @@ struct CacheEnumData {
   char buf[512];
 #endif
 
-  CacheEnumData(FileSystemPrivate *p) : p(p) {
+  CacheEnumData(FileSystemPrivate *p) : p(p), overlay(p->overlay) {
 #ifdef __APPLE__
     nfd2nfc = iconv_open("utf-8", "utf-8-mac");
 #endif
@@ -426,6 +597,20 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
     PHYSFS_enumerate(fullPath, cacheEnumCB, d);
     data.fileLists.pop();
   } else {
+    /* With the Tyranor overlay active, the merged overlay tree has already
+     * been inserted into the cache; skip files that are visible in or hidden
+     * by the overlay (only RTP / archive entries are added here). */
+    if (data.overlay) {
+      try {
+        if (data.overlay->exists(fullPath))
+          return PHYSFS_ENUM_OK;
+        if (data.overlay->isHidden(fullPath))
+          return PHYSFS_ENUM_OK;
+      } catch (const tyoverlay::OverlayError &) {
+        return PHYSFS_ENUM_OK;
+      }
+    }
+
     /* Get the file list for the directory we're currently
      * traversing and append this filename to it */
     std::vector<std::string> &list = *data.fileLists.top();
@@ -441,8 +626,33 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
   return PHYSFS_ENUM_OK;
 }
 
+static void overlayCacheDir(tyoverlay::Overlay *overlay, const std::string &dirRel,
+                            FileSystemPrivate *p) {
+  std::vector<tyoverlay::DirEntry> entries;
+  try {
+    entries = overlay->listDirectory(dirRel);
+  } catch (const tyoverlay::OverlayError &) {
+    return;
+  }
+  std::string dirLower = strLower(dirRel);
+  std::vector<std::string> &list = p->fileLists[dirLower];
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const tyoverlay::DirEntry &e = entries[i];
+    std::string childRel = dirRel.empty() ? e.name : (dirRel + "/" + e.name);
+    if (e.isDirectory) {
+      overlayCacheDir(overlay, childRel, p);
+    } else {
+      list.push_back(strLower(e.name));
+      p->pathCache.insert(strLower(childRel), childRel);
+    }
+  }
+}
+
 void FileSystem::createPathCache() {
   Debug() << "Loading path cache...";
+
+  if (p->overlay)
+    overlayCacheDir(p->overlay, std::string(), p);
 
   CacheEnumData data(p);
   data.fileLists.push(&p->fileLists[""]);
@@ -466,39 +676,104 @@ struct FontSetsCBData {
   SharedFontState *sfs;
 };
 
+static bool isFontFileName(const char *fname) {
+  const char *ext = findExt(fname);
+  if (!ext)
+    return false;
+
+  char lowExt[8];
+  size_t i;
+  for (i = 0; i < sizeof(lowExt) - 1 && ext[i]; ++i)
+    lowExt[i] = (char)tolower((unsigned char)ext[i]);
+  lowExt[i] = '\0';
+
+  return strcmp(lowExt, "ttf") == 0 || strcmp(lowExt, "otf") == 0;
+}
+
+static void initOverlayFontFile(tyoverlay::Overlay *ov, const std::string &rel,
+                                const std::string &filename, SharedFontState &sfs) {
+  try {
+    if (ov->isHidden(rel))
+      return;
+    tyoverlay::StatInfo st = ov->stat(rel);
+    if (!st.exists || st.isDirectory)
+      return;
+    std::string abs = ov->backingPath(rel);
+    SDL_RWops ops;
+    if (!openOverlayReadOps(ops, abs, false))
+      return;
+    sfs.initFontSetCB(ops, filename);
+    SDL_RWclose(&ops);
+  } catch (const tyoverlay::OverlayError &) {
+  }
+}
+
+static void initOverlayFontsInDir(tyoverlay::Overlay *ov, const std::string &dirRel,
+                                  const std::string &displayDir, SharedFontState &sfs) {
+  std::vector<tyoverlay::DirEntry> entries;
+  try {
+    entries = ov->listDirectory(dirRel);
+  } catch (const tyoverlay::OverlayError &) {
+    return;
+  }
+  for (size_t i = 0; i < entries.size(); ++i) {
+    const tyoverlay::DirEntry &e = entries[i];
+    if (e.isDirectory || !isFontFileName(e.name.c_str()))
+      continue;
+    std::string childRel = dirRel.empty() ? e.name : (dirRel + "/" + e.name);
+    std::string display = displayDir.empty() ? e.name : (displayDir + "/" + e.name);
+    initOverlayFontFile(ov, childRel, display, sfs);
+  }
+}
+
+static void initOverlayFonts(tyoverlay::Overlay *ov, SharedFontState &sfs) {
+  std::vector<tyoverlay::DirEntry> root;
+  try {
+    root = ov->listDirectory("");
+  } catch (const tyoverlay::OverlayError &) {
+    return;
+  }
+  for (size_t i = 0; i < root.size(); ++i) {
+    const tyoverlay::DirEntry &e = root[i];
+    if (!e.isDirectory || strLower(e.name) != "fonts")
+      continue;
+    initOverlayFontsInDir(ov, e.name, e.name, sfs);
+  }
+}
+
 static PHYSFS_EnumerateCallbackResult fontSetEnumCB(void *data, const char *dir,
                                                     const char *fname) {
   FontSetsCBData *d = static_cast<FontSetsCBData *>(data);
 
-  /* Only consider filenames with font extensions */
-  const char *ext = findExt(fname);
-
-  if (!ext)
-    return PHYSFS_ENUM_OK;
-
-  char lowExt[8];
-  size_t i;
-
-  for (i = 0; i < sizeof(lowExt) - 1 && ext[i]; ++i)
-    lowExt[i] = tolower(ext[i]);
-  lowExt[i] = '\0';
-
-  if (strcmp(lowExt, "ttf") && strcmp(lowExt, "otf"))
+  if (!isFontFileName(fname))
     return PHYSFS_ENUM_OK;
 
   char filename[512];
-  snprintf(filename, sizeof(filename), "%s/%s", dir, fname);
+  if (dir && *dir)
+    snprintf(filename, sizeof(filename), "%s/%s", dir, fname);
+  else
+    snprintf(filename, sizeof(filename), "%s", fname);
+
+  /* Never resurrect fonts hidden by the overlay or read them through PhysFS
+   * when the overlay already provided the visible copy. */
+  if (d->p->overlay) {
+    try {
+      if (d->p->overlay->isHidden(filename))
+        return PHYSFS_ENUM_OK;
+      if (d->p->overlay->exists(filename))
+        return PHYSFS_ENUM_OK;
+    } catch (const tyoverlay::OverlayError &) {
+      return PHYSFS_ENUM_OK;
+    }
+  }
 
   PHYSFS_File *handle = PHYSFS_openRead(filename);
-
   if (!handle)
-    return PHYSFS_ENUM_ERROR;
+    return PHYSFS_ENUM_OK;
 
   SDL_RWops ops;
   initReadOps(handle, ops, false);
-
   d->sfs->initFontSetCB(ops, filename);
-
   SDL_RWclose(&ops);
 
   return PHYSFS_ENUM_OK;
@@ -512,13 +787,24 @@ findFontsFolderCB(void *data, const char *, const char *fname) {
   char buffer[512];
   const char *s = fname;
 
-  while (*s && i < sizeof(buffer))
-    buffer[i++] = tolower(*s++);
+  while (*s && i < sizeof(buffer) - 1)
+    buffer[i++] = (char)tolower((unsigned char)*s++);
 
   buffer[i] = '\0';
 
-  if (strcmp(buffer, "fonts") == 0)
-    PHYSFS_enumerate(fname, fontSetEnumCB, data);
+  if (strcmp(buffer, "fonts") != 0)
+    return PHYSFS_ENUM_OK;
+
+  FontSetsCBData *d = static_cast<FontSetsCBData *>(data);
+  if (d->p->overlay) {
+    try {
+      if (d->p->overlay->isHidden(fname))
+        return PHYSFS_ENUM_OK;
+    } catch (const tyoverlay::OverlayError &) {
+      return PHYSFS_ENUM_OK;
+    }
+  }
+  PHYSFS_enumerate(fname, fontSetEnumCB, data);
 
   return PHYSFS_ENUM_OK;
 }
@@ -526,6 +812,8 @@ findFontsFolderCB(void *data, const char *, const char *fname) {
 void FileSystem::initFontSets(SharedFontState &sfs) {
   FontSetsCBData d = {p, &sfs};
 
+  if (p->overlay)
+    initOverlayFonts(p->overlay, sfs);
   PHYSFS_enumerate("", findFontsFolderCB, &d);
 }
 
@@ -541,6 +829,9 @@ struct OpenReadEnumData {
    * (used with path cache) */
   BoostHash<std::string, std::string> *pathTrans;
 
+  /* Optional overlay used to skip hidden / already visible entries */
+  tyoverlay::Overlay *overlay;
+
   /* Number of files we've attempted to read and parse */
   size_t matchCount;
   bool stopSearching;
@@ -551,10 +842,11 @@ struct OpenReadEnumData {
 
   OpenReadEnumData(FileSystem::OpenHandler &handler, const char *filename,
                    size_t filenameN,
-                   BoostHash<std::string, std::string> *pathTrans)
+                   BoostHash<std::string, std::string> *pathTrans,
+                   tyoverlay::Overlay *overlay)
       : handler(handler), filename(filename), filenameN(filenameN),
-        pathTrans(pathTrans), matchCount(0), stopSearching(false),
-        physfsError(0) {}
+        pathTrans(pathTrans), overlay(overlay), matchCount(0),
+        stopSearching(false), physfsError(0) {}
 };
 
 static PHYSFS_EnumerateCallbackResult
@@ -584,6 +876,20 @@ openReadEnumCB(void *d, const char *dirpath, const char *filename) {
   if (last != '.' && last != '\0')
     return PHYSFS_ENUM_OK;
 
+  /* Skip entries hidden by the overlay (whiteouts/opaque dirs) and entries
+   * already served from the overlay. */
+  if (data.overlay) {
+    try {
+      if (data.overlay->isHidden(fullPath))
+        return PHYSFS_ENUM_OK;
+      if (data.overlay->exists(fullPath))
+        return PHYSFS_ENUM_OK;
+    } catch (const tyoverlay::OverlayError &e) {
+      if (e.code() != tyoverlay::ErrorCode::Unmanaged)
+        return PHYSFS_ENUM_OK;
+    }
+  }
+
   /* If the path cache is active, translate from lower case
    * to mixed case path */
   if (data.pathTrans)
@@ -611,8 +917,207 @@ openReadEnumCB(void *d, const char *dirpath, const char *filename) {
   return PHYSFS_ENUM_OK;
 }
 
+static bool openOverlayOpenRead(FileSystemPrivate *p, FileSystem::OpenHandler &handler,
+                                const char *filename, const std::string &rel) {
+  tyoverlay::Overlay *ov = p->overlay;
+  if (rel.empty())
+    throw Exception(Exception::NoFileError, "%s", filename);
+  size_t slash = rel.rfind('/');
+  std::string dirRel = (slash == std::string::npos) ? std::string() : rel.substr(0, slash);
+  std::string base = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+  if (base.empty())
+    throw Exception(Exception::NoFileError, "%s", filename);
+
+  size_t matchCount = 0;
+  std::set<std::string> triedLower;
+
+  /* 1. Exact rel fast path through overlay stat/backingPath. */
+  try {
+    tyoverlay::StatInfo exact = ov->stat(rel);
+    if (exact.exists) {
+      triedLower.insert(strLower(rel));
+      if (!exact.isDirectory) {
+        std::string abs = ov->backingPath(rel);
+        SDL_RWops ops;
+        if (openOverlayReadOps(ops, abs, false)) {
+          ++matchCount;
+          const char *ext = findExt(rel.c_str());
+          if (handler.tryRead(ops, ext))
+            return true;
+        }
+      }
+    } else if (ov->isHidden(rel)) {
+      throw Exception(Exception::NoFileError, "%s", filename);
+    }
+  } catch (const tyoverlay::OverlayError &e) {
+    if (e.code() == tyoverlay::ErrorCode::Unmanaged)
+      return false;
+    throwOverlayException(e, filename);
+  }
+
+  /* 2. Parent directory visibility / fallback to PhysFS for RTP-only dirs. */
+  bool parentExists = false;
+  bool parentHidden = false;
+  try {
+    tyoverlay::StatInfo ps = ov->stat(dirRel);
+    if (ps.exists && !ps.isDirectory)
+      throw Exception(Exception::NoFileError, "%s", filename);
+    parentExists = ps.exists;
+    if (!ps.exists)
+      parentHidden = ov->isHidden(dirRel);
+  } catch (const tyoverlay::OverlayError &e) {
+    if (e.code() != tyoverlay::ErrorCode::Unmanaged)
+      throwOverlayException(e, filename);
+    return false;
+  }
+  if (!parentExists) {
+    if (parentHidden)
+      throw Exception(Exception::NoFileError, "%s", filename);
+    // Directory is not in the game overlay (for example an RTP-only folder):
+    // fall back to the regular PhysFS search path.
+    return false;
+  }
+
+  const bool ci = p->havePathCache;
+
+  /* 3. Overlay merged directory listing (includes runtime upper additions). */
+  std::vector<tyoverlay::DirEntry> overlayEntries;
+  try {
+    overlayEntries = ov->listDirectory(dirRel);
+  } catch (const tyoverlay::OverlayError &e) {
+    if (e.code() == tyoverlay::ErrorCode::Unmanaged)
+      return false;
+    throwOverlayException(e, filename);
+  }
+  for (size_t i = 0; i < overlayEntries.size(); ++i) {
+    const tyoverlay::DirEntry &e = overlayEntries[i];
+    if (e.isDirectory)
+      continue;
+    if (!matchOpenReadBase(e.name, base, ci))
+      continue;
+    std::string childRel = dirRel.empty() ? e.name : (dirRel + "/" + e.name);
+    std::string lowerKey = strLower(childRel);
+    if (!triedLower.insert(lowerKey).second)
+      continue;
+    bool hidden = false;
+    try {
+      hidden = ov->isHidden(childRel);
+    } catch (const tyoverlay::OverlayError &) {
+      hidden = true;
+    }
+    if (hidden)
+      continue;
+    std::string abs;
+    try {
+      abs = ov->backingPath(childRel);
+    } catch (const tyoverlay::OverlayError &) {
+      continue;
+    }
+    SDL_RWops ops;
+    if (!openOverlayReadOps(ops, abs, false))
+      continue;
+    ++matchCount;
+    const char *ext = findExt(e.name.c_str());
+    if (handler.tryRead(ops, ext))
+      return true;
+  }
+
+  /* 4. PhysFS / RTP / archive candidates not visible in the overlay. */
+  if (p->havePathCache) {
+    const std::vector<std::string> &fileList = p->fileLists[strLower(dirRel)];
+    for (size_t i = 0; i < fileList.size(); ++i) {
+      const std::string &name = fileList[i];
+      if (!matchOpenReadBase(name, base, true))
+        continue;
+      std::string lowerChild = strLower(dirRel.empty() ? name : (dirRel + "/" + name));
+      std::string mapped = p->pathCache.value(lowerChild, std::string());
+      if (mapped.empty())
+        continue;
+      if (!triedLower.insert(strLower(mapped)).second)
+        continue;
+      bool inOverlay = false;
+      bool hidden = false;
+      try {
+        inOverlay = ov->exists(mapped);
+        if (!inOverlay)
+          hidden = ov->isHidden(mapped);
+      } catch (const tyoverlay::OverlayError &e) {
+        if (e.code() != tyoverlay::ErrorCode::Unmanaged)
+          hidden = true;
+      }
+      if (inOverlay || hidden)
+        continue;
+      PHYSFS_File *phys = PHYSFS_openRead(mapped.c_str());
+      if (!phys)
+        continue;
+      SDL_RWops ops;
+      initReadOps(phys, ops, false);
+      ++matchCount;
+      const char *ext = findExt(name.c_str());
+      if (handler.tryRead(ops, ext))
+        return true;
+    }
+  } else {
+    const char *physDir = dirRel.empty() ? "" : dirRel.c_str();
+    char **list = PHYSFS_enumerateFiles(physDir);
+    if (list) {
+      for (char **it = list; *it; ++it) {
+        const std::string name = *it;
+        if (!matchOpenReadBase(name, base, false))
+          continue;
+        std::string childRel = dirRel.empty() ? name : (dirRel + "/" + name);
+        if (!triedLower.insert(strLower(childRel)).second)
+          continue;
+        bool inOverlay = false;
+        bool hidden = false;
+        try {
+          inOverlay = ov->exists(childRel);
+          if (!inOverlay)
+            hidden = ov->isHidden(childRel);
+        } catch (const tyoverlay::OverlayError &e) {
+          if (e.code() != tyoverlay::ErrorCode::Unmanaged)
+            hidden = true;
+        }
+        if (inOverlay || hidden)
+          continue;
+        PHYSFS_File *phys = PHYSFS_openRead(childRel.c_str());
+        if (!phys)
+          continue;
+        SDL_RWops ops;
+        initReadOps(phys, ops, false);
+        ++matchCount;
+        const char *ext = findExt(name.c_str());
+        if (handler.tryRead(ops, ext))
+          return true;
+      }
+      PHYSFS_freeList(list);
+    }
+  }
+
+  if (matchCount == 0)
+    throw Exception(Exception::NoFileError, "%s", filename);
+  return true;
+}
+
 void FileSystem::openRead(OpenHandler &handler, const char *filename) {
-  std::string filename_nm = normalize(filename, false, false);
+  std::string physName(filename);
+  if (p->overlay) {
+    try {
+      std::string rel = p->overlay->resolvePath(filename);
+      if (rel.empty())
+        throw Exception(Exception::NoFileError, "%s", filename);
+      physName = rel;
+      if (openOverlayOpenRead(p, handler, filename, rel))
+        return;
+    } catch (const tyoverlay::OverlayError &e) {
+      if (e.code() != tyoverlay::ErrorCode::Unmanaged)
+        throwOverlayException(e, filename);
+      if (p->overlay->isInternalPath(filename))
+        throw Exception(Exception::NoFileError, "%s", filename);
+      physName = filename;
+    }
+  }
+  std::string filename_nm = normalize(physName.c_str(), false, false);
   char buffer[512];
   size_t len = strcpySafe(buffer, filename_nm.c_str(), sizeof(buffer), -1);
   char *delim;
@@ -639,7 +1144,7 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
     dir = buffer;
   }
   OpenReadEnumData data(handler, file, len + buffer - delim - !root,
-                        p->havePathCache ? &p->pathCache : 0);
+                        p->havePathCache ? &p->pathCache : 0, p->overlay);
 
   if (p->havePathCache) {
     /* Get the list of files contained in this directory
@@ -661,8 +1166,35 @@ void FileSystem::openRead(OpenHandler &handler, const char *filename) {
 
 void FileSystem::openReadRaw(SDL_RWops &ops, const char *filename,
                              bool freeOnClose) {
+  std::string physName(filename);
+  if (p->overlay) {
+    try {
+      std::string rel = p->overlay->resolvePath(filename);
+      if (rel.empty())
+        throw Exception(Exception::NoFileError, "%s", filename);
+      physName = rel;
+      tyoverlay::StatInfo st = p->overlay->stat(rel);
+      if (st.exists) {
+        if (st.isDirectory)
+          throw Exception(Exception::NoFileError, "%s", filename);
+        std::string abs = p->overlay->backingPath(rel);
+        if (!openOverlayReadOps(ops, abs, freeOnClose))
+          throw Exception(Exception::NoFileError, "%s", filename);
+        return;
+      }
+      if (p->overlay->isHidden(rel))
+        throw Exception(Exception::NoFileError, "%s", filename);
+      // Not in the game overlay: fall back to PhysFS (RTP / archives) using rel.
+    } catch (const tyoverlay::OverlayError &e) {
+      if (e.code() != tyoverlay::ErrorCode::Unmanaged)
+        throwOverlayException(e, filename);
+      if (p->overlay->isInternalPath(filename))
+        throw Exception(Exception::NoFileError, "%s", filename);
+      physName = filename;
+    }
+  }
 
-  PHYSFS_File *handle = PHYSFS_openRead(normalize(filename, 0, 0).c_str());
+  PHYSFS_File *handle = PHYSFS_openRead(normalize(physName.c_str(), 0, 0).c_str());
 
   if (!handle)
     throw Exception(Exception::NoFileError, "%s", filename);
@@ -677,7 +1209,24 @@ std::string FileSystem::normalize(const char *pathname, bool preferred,
 }
 
 bool FileSystem::exists(const char *filename) {
-  return PHYSFS_exists(normalize(filename, false, false).c_str());
+  std::string physName(filename);
+  if (p->overlay) {
+    try {
+      std::string rel = p->overlay->resolvePath(filename);
+      physName = rel;
+      if (p->overlay->exists(rel))
+        return true;
+      if (p->overlay->isHidden(rel))
+        return false;
+    } catch (const tyoverlay::OverlayError &e) {
+      if (e.code() != tyoverlay::ErrorCode::Unmanaged)
+        return false;
+      if (p->overlay->isInternalPath(filename))
+        return false;
+      physName = filename;
+    }
+  }
+  return PHYSFS_exists(normalize(physName.c_str(), false, false).c_str());
 }
 
 const char *FileSystem::desensitize(const char *filename) {

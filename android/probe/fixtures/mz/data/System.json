@@ -1,0 +1,9 @@
+{
+  "gameTitle": "Tyranor MZ Probe",
+  "locale": "en_US",
+  "advanced": {
+    "screenWidth": 816,
+    "screenHeight": 624
+  },
+  "note": "Original minimal System.json for scan/migration fixture; not a full MZ database."
+}

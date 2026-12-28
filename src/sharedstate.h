@@ -51,6 +51,8 @@ struct Config;
 struct Vec2i;
 struct SharedMidiState;
 
+namespace tyoverlay { class Overlay; }
+
 struct SharedState
 {
 	void *bindingData() const;
@@ -62,6 +64,9 @@ struct SharedState
 	void setScreen(Scene &screen);
 
 	FileSystem &fileSystem() const;
+
+	/* Tyranor Android write overlay, or null when disabled. */
+	tyoverlay::Overlay *overlay() const;
 
 	EventThread &eThread() const;
 	RGSSThreadData &rtData() const;

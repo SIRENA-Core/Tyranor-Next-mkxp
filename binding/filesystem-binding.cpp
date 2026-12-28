@@ -24,8 +24,11 @@
 #include "binding-util.h"
 
 #include "filesystem.h"
+#include "android/platform/overlay.h"
 #include "sharedstate.h"
 #include "src/util/util.h"
+
+#include <errno.h>
 
 #if RAPI_FULL > 187
 #include "ruby/encoding.h"
@@ -202,9 +205,23 @@ RB_METHOD(kernelSaveData) {
     
     rb_get_args(argc, argv, "oS", &obj, &filename RB_ARG_END);
     
-    VALUE file = rb_file_open_str(filename, "wb");
-    
     VALUE marsh = rb_const_get(rb_cObject, rb_intern("Marshal"));
+    
+    if (tyoverlay::Overlay *ov = shState->fileSystem().overlay()) {
+        // The write overlay must publish save_data atomically into upper/.
+        VALUE data = rb_funcall2(marsh, rb_intern("dump"), 1, &obj);
+        try {
+            std::string path(RSTRING_PTR(filename), RSTRING_LEN(filename));
+            std::string bytes(RSTRING_PTR(data), RSTRING_LEN(data));
+            ov->writeFile(path, bytes, false);
+        } catch (const tyoverlay::OverlayError &e) {
+            errno = tyoverlay::errnoForCode(e.code());
+            rb_sys_fail_str(filename);
+        }
+        return Qnil;
+    }
+    
+    VALUE file = rb_file_open_str(filename, "wb");
     
     VALUE v[] = {obj, file};
     rb_funcall2(marsh, rb_intern("dump"), ARRAY_SIZE(v), v);

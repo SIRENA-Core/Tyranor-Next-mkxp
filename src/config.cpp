@@ -21,6 +21,7 @@
 #include "util/json5pp.hpp"
 
 #include "util/iniconfig.h"
+#include "util/path-util.h"
 #include "util/encoding.h"
 
 #include "system/system.h"
@@ -53,7 +54,7 @@ void fillStringVec(json::value &item, std::vector<std::string> &vector) {
     }
 }
 
-bool copyObject(json::value &dest, json::value &src, const char *objectName = "") {
+bool copyObject(json::value &dest, const json::value &src, const char *objectName = "") {
     assert(dest.is_object());
     if (src.is_null())
         return false;
@@ -61,7 +62,7 @@ bool copyObject(json::value &dest, json::value &src, const char *objectName = ""
     if (!src.is_object())
         return false;
     
-    auto &srcVec = src.as_object();
+    const auto &srcVec = src.as_object();
     auto &destVec = dest.as_object();
     
     for (auto it : srcVec) {
@@ -123,10 +124,17 @@ json::value readConfFile(const char *path) {
 
 #define CONF_FILE "mkxp.json"
 
-Config::Config() {}
+static json::value stringArray(const std::vector<std::string> &values)
+{
+    json::value array = json::array({});
+    for (const std::string &value : values)
+        array.as_array().push_back(json::value(value));
+    return array;
+}
 
-void Config::read(int argc, char *argv[]) {
-    auto optsJ = json::object({
+static json::value defaultOptions()
+{
+    return json::object({
         {"rgssVersion", 0},
         {"debugMode", false},
         {"displayFPS", false},
@@ -166,6 +174,7 @@ void Config::read(int argc, char *argv[]) {
         {"integerScalingLastMile", true},
         {"maxTextureSize", 0},
         {"gameFolder", ""},
+        {"overlayRoot", ""},
         {"anyAltToggleFS", false},
         {"enableReset", true},
         {"enableSettings", true},
@@ -210,36 +219,19 @@ void Config::read(int argc, char *argv[]) {
             {"r", "R"}
         })}
     });
-    
+}
+
+Config::Config() {}
+
+void Config::applyPreIniOptions(json::value &optsJ) {
     auto &opts = optsJ.as_object();
-    
 #define GUARD(exp) \
 try { exp } catch (...) {}
-    
-    editor.debug = false;
-    editor.battleTest = false;
-    
-    if (argc > 1) {
-        if (!strcmp(argv[1], "debug") || !strcmp(argv[1], "test"))
-            editor.debug = true;
-        else if (!strcmp(argv[1], "btest"))
-            editor.battleTest = true;
-        
-        for (int i = 1; i < argc; i++) {
-            if (strcmp(argv[i], "debug"))
-                launchArgs.push_back(argv[i]);
-        }
-    }
-    
-    json::value baseConf = readConfFile(CONF_FILE);
-    copyObject(optsJ, baseConf);
-    copyObject(opts["bindingNames"], baseConf.as_object()["bindingNames"], "bindingNames .");
-    
 #define SET_OPT_CUSTOMKEY(var, key, type) GUARD(var = opts[#key].as_##type();)
 #define SET_OPT(var, type) SET_OPT_CUSTOMKEY(var, var, type)
 #define SET_STRINGOPT(var, key) GUARD(var = std::string(opts[#key].as_string());)
-    
     SET_STRINGOPT(gameFolder, gameFolder);
+    SET_STRINGOPT(overlayRoot, overlayRoot);
     SET_STRINGOPT(dataPathOrg, dataPathOrg);
     SET_STRINGOPT(dataPathApp, dataPathApp);
     SET_STRINGOPT(iconPath, iconPath);
@@ -255,18 +247,19 @@ try { exp } catch (...) {}
     SET_OPT(defScreenW, integer);
     SET_OPT(defScreenH, integer);
     
-    // Take a break real quick and witch to set game folder and read the game's ini
-    if (!gameFolder.empty() && !mkxp_fs::setCurrentDirectory(gameFolder.c_str())) {
-        throw Exception(Exception::MKXPError, "Unable to switch into gameFolder %s", gameFolder.c_str());
-    }
-    
-    readGameINI();
-    
-    // Now check for an extra mkxp.conf in the user's save directory and merge anything else from that
-    userConfPath = mkxp_fs::normalizePath(std::string(customDataPath + "/" CONF_FILE).c_str(), 0, 1);
-    json::value userConf = readConfFile(userConfPath.c_str());
-    copyObject(optsJ, userConf);
-    
+#undef SET_STRINGOPT
+#undef SET_OPT
+#undef SET_OPT_CUSTOMKEY
+#undef GUARD
+}
+
+void Config::applyPostIniOptions(json::value &optsJ) {
+    auto &opts = optsJ.as_object();
+#define GUARD(exp) \
+try { exp } catch (...) {}
+#define SET_OPT_CUSTOMKEY(var, key, type) GUARD(var = opts[#key].as_##type();)
+#define SET_OPT(var, type) SET_OPT_CUSTOMKEY(var, var, type)
+#define SET_STRINGOPT(var, key) GUARD(var = std::string(opts[#key].as_string());)
     // now RESUME
     
     SET_OPT(debugMode, boolean);
@@ -355,7 +348,147 @@ try { exp } catch (...) {}
     // may not take effect
     manualFolderSelect = getEnvironmentBool("MKXPZ_FOLDER_SELECT", false);
     
+#undef SET_STRINGOPT
+#undef SET_OPT
+#undef SET_OPT_CUSTOMKEY
+#undef GUARD
+}
+
+void Config::read(int argc, char *argv[]) {
+    auto optsJ = defaultOptions();
+    auto &opts = optsJ.as_object();
+    editor.debug = false;
+    editor.battleTest = false;
+    
+    if (argc > 1) {
+        if (!strcmp(argv[1], "debug") || !strcmp(argv[1], "test"))
+            editor.debug = true;
+        else if (!strcmp(argv[1], "btest"))
+            editor.battleTest = true;
+        
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "debug"))
+                launchArgs.push_back(argv[i]);
+        }
+    }
+    
+    json::value baseConf = readConfFile(CONF_FILE);
+    copyObject(optsJ, baseConf);
+    copyObject(opts["bindingNames"], baseConf.as_object()["bindingNames"], "bindingNames .");
+    /* overlayRoot is host-managed on Android (Config::readManaged); a game
+     * directory's mkxp.json must never choose or enable the overlay root. */
+    opts["overlayRoot"] = "";
+
+    applyPreIniOptions(optsJ);
+
+    // Take a break real quick and witch to set game folder and read the game's ini
+    if (!gameFolder.empty() && !mkxp_fs::setCurrentDirectory(gameFolder.c_str())) {
+        throw Exception(Exception::MKXPError, "Unable to switch into gameFolder %s", gameFolder.c_str());
+    }
+
+    readGameINI();
+
+    // Now check for an extra mkxp.conf in the user's save directory and merge anything else from that
+    userConfPath = mkxp_fs::normalizePath(std::string(customDataPath + "/" CONF_FILE).c_str(), 0, 1);
+    json::value userConf = readConfFile(userConfPath.c_str());
+    copyObject(optsJ, userConf);
+    /* A user mkxp.json must not enable or override the host-managed overlay
+     * root either; clear it again before applyPostIniOptions reads it. */
+    opts["overlayRoot"] = "";
+
+    applyPostIniOptions(optsJ);
+
     raw = optsJ;
+    if (raw.is_object())
+        raw.as_object().erase("overlayRoot");
+}
+
+void Config::readManaged(const json5pp::value &managedOptions,
+                         const std::string &gameRoot_,
+                         const std::string &overlayRoot_,
+                         int rgssVersion_,
+                         const std::string &windowTitle_,
+                         const std::vector<std::string> &rtpRoots_,
+                         const std::vector<std::string> &fontRoots_,
+                         const std::vector<std::string> &preloadScripts_,
+                         const std::vector<std::string> &rubyLoadpaths_)
+{
+    auto optsJ = defaultOptions();
+    auto &opts = optsJ.as_object();
+    editor.debug = false;
+    editor.battleTest = false;
+    launchArgs.clear();
+    if (fontRoots_.size() > 16)
+        throw Exception(Exception::MKXPError, "Too many managed font roots");
+
+    if (managedOptions.is_object()) {
+        copyObject(optsJ, managedOptions);
+        if (managedOptions.as_object().count("bindingNames") != 0) {
+            copyObject(opts["bindingNames"], managedOptions.as_object().at("bindingNames"),
+                       "bindingNames .");
+        }
+    }
+
+    /* Host-owned fields are forced before and after reading Game.ini. */
+    opts["rgssVersion"] = rgssVersion_;
+    opts["gameFolder"] = gameRoot_;
+    opts["overlayRoot"] = overlayRoot_;
+    opts["dataPathOrg"] = ".";
+    opts["dataPathApp"] = "mkxp";
+    opts["execName"] = "Game";
+    opts["windowTitle"] = windowTitle_;
+    opts["customScript"] = "";
+    opts["enableSettings"] = false;
+    opts["enableReset"] = false;
+    opts["anyAltToggleFS"] = false;
+    opts["allowSymlinks"] = false;
+    opts["iconPath"] = "";
+    opts["midiSoundFont"] = "";
+    opts["patches"] = json::array({});
+    opts["preloadScript"] = stringArray(preloadScripts_);
+    opts["postloadScript"] = json::array({});
+    opts["RTP"] = stringArray(rtpRoots_);
+    opts["rubyLoadpath"] = stringArray(rubyLoadpaths_);
+    opts["dumpAtlas"] = false;
+    opts["solidFonts"] = json::array({});
+
+    /* Writable data root is the per-game overlay, never SDL pref path or the game dir.
+     * Keep a trailing separator so direct path concatenations (keybindings)
+     * stay inside the overlay root. */
+    customDataPath = mkxp_path::ensureTrailingSeparator(overlayRoot_);
+    userConfPath = overlayRoot_.empty()
+        ? std::string()
+        : mkxp_fs::normalizePath(std::string(overlayRoot_ + "/" CONF_FILE).c_str(), 0, 1);
+
+    applyPreIniOptions(optsJ);
+
+    if (!mkxp_fs::setCurrentDirectory(gameRoot_.c_str()))
+        throw Exception(Exception::MKXPError, "Unable to switch into gameFolder");
+
+    readGameINI();
+
+    /* Re-assert host-owned roots after INI parsing and option application. */
+    opts["overlayRoot"] = overlayRoot_;
+    opts["windowTitle"] = windowTitle_;
+    customDataPath = mkxp_path::ensureTrailingSeparator(overlayRoot_);
+    overlayRoot = overlayRoot_;
+    userConfPath = overlayRoot_.empty()
+        ? std::string()
+        : mkxp_fs::normalizePath(std::string(overlayRoot_ + "/" CONF_FILE).c_str(), 0, 1);
+    applyPostIniOptions(optsJ);
+    opts["overlayRoot"] = overlayRoot_;
+    opts["windowTitle"] = windowTitle_;
+    customDataPath = mkxp_path::ensureTrailingSeparator(overlayRoot_);
+    overlayRoot = overlayRoot_;
+    userConfPath = overlayRoot_.empty()
+        ? std::string()
+        : mkxp_fs::normalizePath(std::string(overlayRoot_ + "/" CONF_FILE).c_str(), 0, 1);
+    winConsole = false;
+    manualFolderSelect = false;
+    fontRoots = fontRoots_;
+    raw = optsJ;
+    if (raw.is_object())
+        raw.as_object().erase("overlayRoot");
 }
 
 static void setupScreenSize(Config &conf) {
@@ -374,6 +507,8 @@ bool Config::fontIsSolid(const char *fontName) const {
 }
 
 void Config::readGameINI() {
+#define GUARD(exp) \
+try { exp } catch (...) {}
     if (!customScript.empty()) {
         game.title = customScript.c_str();
         
@@ -411,7 +546,29 @@ void Config::readGameINI() {
         Debug() << "Could not read" << iniFileName;
     
     try {
-        game.title = Encoding::convertString(game.title);
+        /* UTF-16 Game.ini is decoded to UTF-8 by INIConfiguration; avoid
+         * re-detecting valid UTF-8 titles as a legacy codepage. */
+        bool alreadyUtf8 = true;
+        const unsigned char *titleBytes =
+            reinterpret_cast<const unsigned char *>(game.title.data());
+        size_t ti = 0;
+        while (ti < game.title.size()) {
+            unsigned char c = titleBytes[ti];
+            size_t need = 0;
+            if (c < 0x80) need = 0;
+            else if ((c & 0xE0) == 0xC0) need = 1;
+            else if ((c & 0xF0) == 0xE0) need = 2;
+            else if ((c & 0xF8) == 0xF0) need = 3;
+            else { alreadyUtf8 = false; break; }
+            if (ti + need >= game.title.size() && need > 0) { alreadyUtf8 = false; break; }
+            for (size_t k = 1; k <= need; ++k) {
+                if ((titleBytes[ti + k] & 0xC0) != 0x80) { alreadyUtf8 = false; break; }
+            }
+            if (!alreadyUtf8) break;
+            ti += need + 1;
+        }
+        if (!alreadyUtf8)
+            game.title = Encoding::convertString(game.title);
         convSuccess = true;
     }
     catch (const Exception &e) {
@@ -427,7 +584,8 @@ void Config::readGameINI() {
     if (dataPathApp.empty())
         dataPathApp = game.title;
     
-    customDataPath = mkxp_fs::normalizePath(prefPath(dataPathOrg.c_str(), dataPathApp.c_str()).c_str(), 0, 1);
+    if (customDataPath.empty())
+        customDataPath = mkxp_fs::normalizePath(prefPath(dataPathOrg.c_str(), dataPathApp.c_str()).c_str(), 0, 1);
     
     if (rgssVersion == 0) {
         /* Try to guess RGSS version based on Data/Scripts extension */
@@ -449,4 +607,5 @@ void Config::readGameINI() {
     }
     
     setupScreenSize(*this);
+#undef GUARD
 }

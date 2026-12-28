@@ -48,6 +48,8 @@
 
 #include "al-util.h"
 #include "debugwriter.h"
+#include "host_hooks.h"
+#include "util/pause-gate.h"
 
 #ifndef __APPLE__
 #include "util/string-util.h"
@@ -100,6 +102,8 @@ enum
     REQUEST_WINCENTER,
     REQUEST_MESSAGEBOX,
     REQUEST_SETCURSORVISIBLE,
+    REQUEST_PAUSE,
+    REQUEST_RESUME,
     
     REQUEST_TEXTMODE,
     
@@ -124,15 +128,18 @@ bool EventThread::allocUserEvents()
 }
 
 EventThread::EventThread()
-: ctrl(0),
-fullscreen(false),
-showCursor(false)
+: fullscreen(false),
+showCursor(false),
+paused(false),
+ctrl(0)
 {
     textInputLock = SDL_CreateMutex();
+    pauseLock = SDL_CreateMutex();
 }
 
 EventThread::~EventThread()
 {
+    SDL_DestroyMutex(pauseLock);
     SDL_DestroyMutex(textInputLock);
 }
 
@@ -148,6 +155,44 @@ void EventThread::cursorTimer()
 {
 	SDL_RemoveTimer(hideCursorTimerID);
 	hideCursorTimerID = SDL_AddTimer(500, cursorTimerCallback, this);
+}
+
+void EventThread::pauseGameplay(RGSSThreadData &rtData)
+{
+    SDL_LockMutex(pauseLock);
+    if (paused.load()) {
+        SDL_UnlockMutex(pauseLock);
+        return;
+    }
+    if (mkxp_pause::HaltPolicy::abortBeforeWait(rtData.rqTerm, rtData.rqTermAck)) {
+        SDL_UnlockMutex(pauseLock);
+        return;
+    }
+    paused.store(true);
+    if (HAVE_ALC_DEVICE_PAUSE)
+        alc.DevicePause(rtData.alcDev);
+    const SyncPoint::HaltOutcome outcome =
+        rtData.syncPoint.haltThreads(rtData.rqTerm, rtData.rqTermAck);
+    if (outcome == SyncPoint::HaltOutcome::Aborted) {
+        paused.store(false);
+        if (HAVE_ALC_DEVICE_PAUSE)
+            alc.DeviceResume(rtData.alcDev);
+    }
+    SDL_UnlockMutex(pauseLock);
+}
+
+void EventThread::resumeGameplay(RGSSThreadData &rtData)
+{
+    SDL_LockMutex(pauseLock);
+    if (!paused.load()) {
+        SDL_UnlockMutex(pauseLock);
+        return;
+    }
+    paused.store(false);
+    if (HAVE_ALC_DEVICE_PAUSE)
+        alc.DeviceResume(rtData.alcDev);
+    rtData.syncPoint.resumeThreads();
+    SDL_UnlockMutex(pauseLock);
 }
 
 void EventThread::process(RGSSThreadData &rtData)
@@ -534,22 +579,32 @@ void EventThread::process(RGSSThreadData &rtData)
                         
                     case REQUEST_MESSAGEBOX :
                     {
+                        const char *body = (const char*)event.user.data1;
 #ifndef __APPLE__
                         // Try to format the message with additional newlines
-                        std::string message = copyWithNewlines((const char*) event.user.data1,
-                                                               70);
-                        SDL_ShowSimpleMessageBox(event.user.code,
-                                                 rtData.config.windowTitle.c_str(),
-                                                 message.c_str(), win);
+                        std::string message = copyWithNewlines(body, 70);
+                        const char *shown = message.c_str();
 #else
-                        SDL_ShowSimpleMessageBox(event.user.code,
-                                                 rtData.config.windowTitle.c_str(),
-                                                 (const char*)event.user.data1, win);
+                        const char *shown = body;
 #endif
+                        if (mkxp_host_hooks::hasMessageBox() && !rtData.rqTerm) {
+                            mkxp_host_hooks::showMessageBox(rtData.config.windowTitle.c_str(),
+                                                            shown, event.user.code);
+                        } else if (!rtData.rqTerm) {
+                            SDL_ShowSimpleMessageBox(event.user.code,
+                                                     rtData.config.windowTitle.c_str(),
+                                                     shown, win);
+                        }
                         free(event.user.data1);
                         msgBoxDone.set();
                         break;
                     }
+                    case REQUEST_PAUSE :
+                        pauseGameplay(rtData);
+                        break;
+                    case REQUEST_RESUME :
+                        resumeGameplay(rtData);
+                        break;
                     case REQUEST_SETCURSORVISIBLE :
                         showCursor = event.user.code;
                         updateCursorState(cursorInWindow, gameScreen);
@@ -607,8 +662,21 @@ void EventThread::process(RGSSThreadData &rtData)
             break;
     }
     
+    /* The event filter holds a pointer to the stack-allocated rtData. Clear
+     * it before returning so a late SDL_PushEvent from another thread cannot
+     * invoke eventFilter() with a dangling pointer (UAF). SDL_SetEventFilter
+     * also waits for an in-flight filter callback to finish. */
+    SDL_SetEventFilter(nullptr, nullptr);
+
     /* Just in case */
+    SDL_LockMutex(pauseLock);
+    if (paused.load()) {
+        paused.store(false);
+        if (HAVE_ALC_DEVICE_PAUSE)
+            alc.DeviceResume(rtData.alcDev);
+    }
     rtData.syncPoint.resumeThreads();
+    SDL_UnlockMutex(pauseLock);
     
     if (SDL_GameControllerGetAttached(ctrl))
         SDL_GameControllerClose(ctrl);
@@ -627,10 +695,7 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
         case SDL_APP_WILLENTERBACKGROUND :
             Debug() << "SDL_APP_WILLENTERBACKGROUND";
             
-            if (HAVE_ALC_DEVICE_PAUSE)
-                alc.DevicePause(rtData.alcDev);
-            
-            rtData.syncPoint.haltThreads();
+            rtData.ethread->pauseGameplay(rtData);
             
             return 0;
             
@@ -645,10 +710,7 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
         case SDL_APP_DIDENTERFOREGROUND :
             Debug() << "SDL_APP_DIDENTERFOREGROUND";
             
-            if (HAVE_ALC_DEVICE_PAUSE)
-                alc.DeviceResume(rtData.alcDev);
-            
-            rtData.syncPoint.resumeThreads();
+            rtData.ethread->resumeGameplay(rtData);
             
             return 0;
             
@@ -674,6 +736,10 @@ int EventThread::eventFilter(void *data, SDL_Event *event)
 
 void EventThread::cleanup()
 {
+    /* Defensive: process() already clears the filter, but never leave a
+     * pointer to the caller's stack rtData installed. */
+    SDL_SetEventFilter(nullptr, nullptr);
+
     SDL_Event event;
     
     while (SDL_PollEvent(&event))
@@ -712,6 +778,20 @@ void EventThread::requestTerminate()
 {
     SDL_Event event;
     event.type = SDL_QUIT;
+    SDL_PushEvent(&event);
+}
+
+void EventThread::requestPause()
+{
+    SDL_Event event;
+    event.type = usrIdStart + REQUEST_PAUSE;
+    SDL_PushEvent(&event);
+}
+
+void EventThread::requestResume()
+{
+    SDL_Event event;
+    event.type = usrIdStart + REQUEST_RESUME;
     SDL_PushEvent(&event);
 }
 
@@ -865,32 +945,48 @@ void EventThread::lockText(bool lock)
     lock ? SDL_LockMutex(textInputLock) : SDL_UnlockMutex(textInputLock);
 }
 
-void SyncPoint::haltThreads()
+SyncPoint::HaltOutcome SyncPoint::haltThreads(const AtomicFlag &rqTerm,
+                                              const AtomicFlag &rqTermAck, int timeoutMs)
 {
     if (mainSync.locked)
-        return;
+        return HaltOutcome::Halted;
+    if (mkxp_pause::HaltPolicy::abortBeforeWait(rqTerm, rqTermAck))
+        return HaltOutcome::Aborted;
     
     /* Lock the reply sync first to avoid races */
     reply.lock();
     
-    /* Lock main sync and sleep until RGSS thread
-     * reports back */
+    /* Lock main sync and sleep until RGSS thread reports back, but bound the
+     * wait so startup/error-message-box/stuck cases cannot freeze the event
+     * thread; termination flags abort immediately. */
     mainSync.lock();
-    reply.waitForUnlock();
-    
-    /* Now that the RGSS thread is asleep, we can
-     * safely put the other threads to sleep as well
-     * without causing deadlocks */
-    secondSync.lock();
+    const bool replyCompleted = reply.waitForUnlock(timeoutMs, &rqTerm, &rqTermAck);
+    const mkxp_pause::HaltOutcome policyOutcome =
+        mkxp_pause::HaltPolicy::afterWait(replyCompleted, rqTerm, rqTermAck);
+    if (policyOutcome == mkxp_pause::HaltOutcome::Aborted) {
+        mainSync.unlock(false);
+        reply.unlock(false);
+        return HaltOutcome::Aborted;
+    }
+    if (policyOutcome == mkxp_pause::HaltOutcome::Halted) {
+        /* Now that the RGSS thread is asleep, we can safely put the other
+         * threads to sleep as well without causing deadlocks. */
+        secondSync.lock();
+        return HaltOutcome::Halted;
+    }
+    /* Deferred: mainSync stays locked so the RGSS thread parks at its next
+     * sync point; the event thread returns to process quit/input events. */
+    return HaltOutcome::Deferred;
 }
 
 void SyncPoint::resumeThreads()
 {
-    if (!mainSync.locked)
-        return;
-    
-    mainSync.unlock(false);
-    secondSync.unlock(true);
+    if (mainSync.locked)
+        mainSync.unlock(false);
+    if (secondSync.locked)
+        secondSync.unlock(true);
+    if (reply.locked)
+        reply.unlock(false);
 }
 
 bool SyncPoint::mainSyncLocked()
@@ -926,17 +1022,23 @@ SyncPoint::Util::~Util()
 
 void SyncPoint::Util::lock()
 {
+    SDL_LockMutex(mut);
     locked.set();
+    SDL_UnlockMutex(mut);
 }
 
 void SyncPoint::Util::unlock(bool multi)
 {
+    /* Clear locked and signal under mut so a waiter cannot check locked=true
+     * and then miss the signal before entering SDL_CondWait (lost wakeup). */
+    SDL_LockMutex(mut);
     locked.clear();
     
     if (multi)
         SDL_CondBroadcast(cond);
     else
         SDL_CondSignal(cond);
+    SDL_UnlockMutex(mut);
 }
 
 void SyncPoint::Util::waitForUnlock()
@@ -947,4 +1049,24 @@ void SyncPoint::Util::waitForUnlock()
         SDL_CondWait(cond, mut);
     
     SDL_UnlockMutex(mut);
+}
+
+bool SyncPoint::Util::waitForUnlock(int timeoutMs, const AtomicFlag *abortA,
+                                    const AtomicFlag *abortB)
+{
+    SDL_LockMutex(mut);
+    const Uint32 start = SDL_GetTicks();
+    bool completed = false;
+    while (locked) {
+        if ((abortA != nullptr && *abortA) || (abortB != nullptr && *abortB))
+            break;
+        const Uint32 now = SDL_GetTicks();
+        if (now - start >= static_cast<Uint32>(timeoutMs))
+            break;
+        const Uint32 remaining = static_cast<Uint32>(timeoutMs) - (now - start);
+        SDL_CondWaitTimeout(cond, mut, remaining > 25 ? 25 : remaining);
+    }
+    completed = !locked;
+    SDL_UnlockMutex(mut);
+    return completed;
 }

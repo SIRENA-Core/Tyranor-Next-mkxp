@@ -24,6 +24,7 @@ binding_source = [files(
     'audio-binding.cpp',
     'module_rpg.cpp',
     'filesystem-binding.cpp',
+    'overlay-binding.cpp',
     'windowvx-binding.cpp',
     'tilemapvx-binding.cpp',
     'http-binding.cpp'

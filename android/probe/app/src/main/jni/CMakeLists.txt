@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.18)
+project(sdl2_mkxp_probe C)
+
+if(NOT DEFINED SDL2_MKXP_INCLUDE_DIR)
+    message(FATAL_ERROR "SDL2_MKXP_INCLUDE_DIR must point to SDL2-2.28.1/include")
+endif()
+if(NOT DEFINED SDL2_MKXP_LIBRARY)
+    message(FATAL_ERROR "SDL2_MKXP_LIBRARY must point to libSDL2_mkxp.so")
+endif()
+
+add_library(sdl2_probe SHARED probe_main.c)
+target_include_directories(sdl2_probe PRIVATE "${SDL2_MKXP_INCLUDE_DIR}")
+target_link_libraries(sdl2_probe PRIVATE "${SDL2_MKXP_LIBRARY}" GLESv2 log m dl)
+target_compile_options(sdl2_probe PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_link_options(sdl2_probe PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)

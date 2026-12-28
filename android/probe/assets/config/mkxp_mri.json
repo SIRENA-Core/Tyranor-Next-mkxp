@@ -1,0 +1,10 @@
+{
+  "rgssVersion": 1,
+  "customScript": "mri_probe.rb",
+  "windowTitle": "mkxp-z Android M0 MRI probe",
+  "dataPathOrg": "tyranor",
+  "dataPathApp": "mkxpprobe",
+  "pathCache": false,
+  "enableSettings": false,
+  "enableReset": false
+}

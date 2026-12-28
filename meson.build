@@ -103,12 +103,15 @@ endif
 
 global_args += '-DMKXPZ_INIT_GL_LATER'
 
+# Tyranor Android write overlay core (shared with standalone tests)
+global_sources += files('android/platform/overlay.cpp')
+
 subdir('src')
 subdir('binding')
 subdir('shader')
 subdir('assets')
 
-global_include_dirs += include_directories('src', 'binding')
+global_include_dirs += include_directories('.', 'src', 'binding')
 
 rpath = meson.get_compiler('cpp').get_linker_id().split('.')[0] == 'ld64' ? '@loader_path' : '$ORIGIN'
 
@@ -182,22 +185,26 @@ libmkxp = static_library(
     override_options: {'c_std': c_std, 'cpp_std': cpp_std},
 )
 
-executable(
-    exe_name,
-    sources: [
-        git_hash_file, # Dummy source file just so that Meson doesn't complain about the executable not having any sources
-        windows_resources,
-    ],
-    link_with: libmkxp,
-    include_directories: global_include_dirs,
-    link_args: global_link_args,
-    win_subsystem: 'windows',
-    build_rpath: rpath,
-    install_rpath: rpath,
-    install: true,
-    install_dir: '.',
-    install_tag: meson.project_name(),
-)
+if host_system == 'android'
+    subdir('android')
+else
+    executable(
+        exe_name,
+        sources: [
+            git_hash_file, # Dummy source file just so that Meson doesn't complain about the executable not having any sources
+            windows_resources,
+        ],
+        link_with: libmkxp,
+        include_directories: global_include_dirs,
+        link_args: global_link_args,
+        win_subsystem: 'windows',
+        build_rpath: rpath,
+        install_rpath: rpath,
+        install: true,
+        install_dir: '.',
+        install_tag: meson.project_name(),
+    )
+endif
 
 global_install_tags = [meson.project_name()]
 if host_system == 'darwin'

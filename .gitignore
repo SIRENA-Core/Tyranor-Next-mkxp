@@ -5,7 +5,8 @@
 *.frag.xxd
 *.ttf.xxd
 
-mkxp
+/mkxp
+/build-android
 xxd+
 
 /res

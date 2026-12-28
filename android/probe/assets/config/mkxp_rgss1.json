@@ -1,0 +1,10 @@
+{
+  "rgssVersion": 1,
+  "windowTitle": "Tyranor RGSS1 Probe",
+  "dataPathOrg": "tyranor",
+  "dataPathApp": "mkxpprobe",
+  "pathCache": false,
+  "enableSettings": false,
+  "enableReset": false,
+  "fixedFramerate": 30
+}

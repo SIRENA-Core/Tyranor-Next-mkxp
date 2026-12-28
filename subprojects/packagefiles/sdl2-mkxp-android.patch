@@ -1,0 +1,491 @@
+diff --git a/Android.mk b/Android.mk
+index 9c9a160..6dd096b 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -8,7 +8,8 @@ LOCAL_PATH := $(call my-dir)
+ 
+ include $(CLEAR_VARS)
+ 
+-LOCAL_MODULE := SDL2
++LOCAL_MODULE := SDL2_mkxp
++LOCAL_MODULE_FILENAME := libSDL2_mkxp
+ 
+ LOCAL_C_INCLUDES := $(LOCAL_PATH)/include
+ 
+@@ -60,6 +61,7 @@ LOCAL_SRC_FILES := \
+ 	$(wildcard $(LOCAL_PATH)/src/test/*.c))
+ 
+ LOCAL_CFLAGS += -DGL_GLEXT_PROTOTYPES
++LOCAL_CFLAGS += -fvisibility=hidden
+ LOCAL_CFLAGS += \
+ 	-Wall -Wextra \
+ 	-Wdocumentation \
+@@ -77,11 +79,11 @@ LOCAL_CFLAGS += \
+ # Warnings we haven't fixed (yet)
+ LOCAL_CFLAGS += -Wno-unused-parameter -Wno-sign-compare
+ 
+-LOCAL_CXXFLAGS += -std=gnu++11
++LOCAL_CXXFLAGS += -std=gnu++11 -fvisibility=hidden
+ 
+ LOCAL_LDLIBS := -ldl -lGLESv1_CM -lGLESv2 -lOpenSLES -llog -landroid
+ 
+-LOCAL_LDFLAGS := -Wl,--no-undefined
++LOCAL_LDFLAGS := -Wl,--no-undefined -Wl,-z,max-page-size=16384
+ 
+ ifeq ($(NDK_DEBUG),1)
+     cmd-strip :=
+@@ -98,9 +100,9 @@ include $(BUILD_SHARED_LIBRARY)
+ #
+ ###########################
+ 
+-LOCAL_MODULE := SDL2_static
++LOCAL_MODULE := SDL2_mkxp_static
+ 
+-LOCAL_MODULE_FILENAME := libSDL2
++LOCAL_MODULE_FILENAME := libSDL2_mkxp
+ 
+ LOCAL_LDLIBS :=
+ 
+@@ -121,9 +123,9 @@ include $(CLEAR_VARS)
+ 
+ LOCAL_C_INCLUDES := $(LOCAL_PATH)/include
+ 
+-LOCAL_MODULE := SDL2_main
++LOCAL_MODULE := SDL2_mkxp_main
+ 
+-LOCAL_MODULE_FILENAME := libSDL2main
++LOCAL_MODULE_FILENAME := libSDL2_mkxp_main
+ 
+ include $(BUILD_STATIC_LIBRARY)
+ 
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d6c82c8..4a5ce1d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -3366,6 +3366,11 @@ if(SDL_SHARED)
+       VERSION ${SDL_VERSION}
+       SOVERSION ${LT_REVISION}
+       OUTPUT_NAME "SDL2")
++    if(ANDROID)
++      # mkxp-z builds a dedicated Android SDL2 shared library; keep its
++      # SONAME/file name independent from ONS libSDL2.so and xsystem libSDL2x.so.
++      set_target_properties(SDL2 PROPERTIES OUTPUT_NAME "SDL2_mkxp")
++    endif()
+   endif()
+   # Note: The clang toolset for Visual Studio does not support /NODEFAULTLIB.
+   if(MSVC AND NOT SDL_LIBC AND NOT MSVC_CLANG AND NOT CMAKE_GENERATOR_PLATFORM STREQUAL "ARM")
+diff --git a/android-project/app/build.gradle b/android-project/app/build.gradle
+index baa0edc..544cf64 100644
+--- a/android-project/app/build.gradle
++++ b/android-project/app/build.gradle
+@@ -11,7 +11,7 @@ android {
+     compileSdkVersion 31
+     defaultConfig {
+         if (buildAsApplication) {
+-            applicationId "org.libsdl.app"
++            applicationId "org.libsdl.mkxp"
+         }
+         minSdkVersion 16
+         targetSdkVersion 31
+@@ -62,7 +62,7 @@ android {
+             variant.outputs.each { output ->
+                 def outputFile = output.outputFile
+                 if (outputFile != null && outputFile.name.endsWith(".aar")) {
+-                    def fileName = "org.libsdl.app.aar";
++                    def fileName = "org.libsdl.mkxp.aar";
+                     output.outputFile = new File(outputFile.parent, fileName);
+                 }
+             }
+diff --git a/android-project/app/jni/src/Android.mk b/android-project/app/jni/src/Android.mk
+index 04e006a..e07c865 100644
+--- a/android-project/app/jni/src/Android.mk
++++ b/android-project/app/jni/src/Android.mk
+@@ -11,7 +11,7 @@ LOCAL_C_INCLUDES := $(LOCAL_PATH)/$(SDL_PATH)/include
+ # Add your application source files here...
+ LOCAL_SRC_FILES := YourSourceHere.c
+ 
+-LOCAL_SHARED_LIBRARIES := SDL2
++LOCAL_SHARED_LIBRARIES := SDL2_mkxp
+ 
+ LOCAL_LDLIBS := -lGLESv1_CM -lGLESv2 -lOpenSLES -llog -landroid
+ 
+diff --git a/android-project/app/src/main/AndroidManifest.xml b/android-project/app/src/main/AndroidManifest.xml
+index d997afe..5db22c9 100644
+--- a/android-project/app/src/main/AndroidManifest.xml
++++ b/android-project/app/src/main/AndroidManifest.xml
+@@ -3,7 +3,7 @@
+      com.gamemaker.game
+ -->
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-    package="org.libsdl.app"
++    package="org.libsdl.mkxp"
+     android:versionCode="1"
+     android:versionName="1.0"
+     android:installLocation="auto">
+diff --git a/android-project/app/src/main/java/org/libsdl/app/HIDDevice.java b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDevice.java
+similarity index 95%
+rename from android-project/app/src/main/java/org/libsdl/app/HIDDevice.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/HIDDevice.java
+index 955df5d..f23b3e1 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/HIDDevice.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDevice.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import android.hardware.usb.UsbDevice;
+ 
+diff --git a/android-project/app/src/main/java/org/libsdl/app/HIDDeviceBLESteamController.java b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceBLESteamController.java
+similarity index 99%
+rename from android-project/app/src/main/java/org/libsdl/app/HIDDeviceBLESteamController.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceBLESteamController.java
+index ee5521f..be5fc95 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/HIDDeviceBLESteamController.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceBLESteamController.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import android.content.Context;
+ import android.bluetooth.BluetoothDevice;
+diff --git a/android-project/app/src/main/java/org/libsdl/app/HIDDeviceManager.java b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceManager.java
+similarity index 99%
+rename from android-project/app/src/main/java/org/libsdl/app/HIDDeviceManager.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceManager.java
+index 6f7013b..ef773af 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/HIDDeviceManager.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceManager.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import android.app.Activity;
+ import android.app.AlertDialog;
+@@ -27,7 +27,7 @@ import java.util.List;
+ 
+ public class HIDDeviceManager {
+     private static final String TAG = "hidapi";
+-    private static final String ACTION_USB_PERMISSION = "org.libsdl.app.USB_PERMISSION";
++    private static final String ACTION_USB_PERMISSION = "org.libsdl.mkxp.USB_PERMISSION";
+ 
+     private static HIDDeviceManager sManager;
+     private static int sManagerRefCount = 0;
+diff --git a/android-project/app/src/main/java/org/libsdl/app/HIDDeviceUSB.java b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceUSB.java
+similarity index 99%
+rename from android-project/app/src/main/java/org/libsdl/app/HIDDeviceUSB.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceUSB.java
+index bfe0cf9..7c3c010 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/HIDDeviceUSB.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/HIDDeviceUSB.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import android.hardware.usb.*;
+ import android.os.Build;
+diff --git a/android-project/app/src/main/java/org/libsdl/app/SDL.java b/android-project/app/src/main/java/org/libsdl/mkxp/SDL.java
+similarity index 89%
+rename from android-project/app/src/main/java/org/libsdl/app/SDL.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/SDL.java
+index 44c21c1..556ebae 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/SDL.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/SDL.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import android.content.Context;
+ 
+@@ -43,6 +43,14 @@ public class SDL {
+             throw new NullPointerException("No library name provided.");
+         }
+ 
++        // A path containing '/' is loaded directly so runtime-pack libraries extracted
++        // outside ApplicationInfo.nativeLibraryDir can be loaded in order. The library
++        // must be loaded by absolute path (System.load rejects relative paths).
++        if (libraryName.indexOf('/') >= 0) {
++            System.load(libraryName);
++            return;
++        }
++
+         try {
+             // Let's see if we have ReLinker available in the project.  This is necessary for 
+             // some projects that have huge numbers of local libraries bundled, and thus may 
+diff --git a/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java b/android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java
+similarity index 99%
+rename from android-project/app/src/main/java/org/libsdl/app/SDLActivity.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java
+index 79ddc4c..89d02b1 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLActivity.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import android.app.Activity;
+ import android.app.AlertDialog;
+@@ -244,7 +244,11 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
+         String library;
+         String[] libraries = SDLActivity.mSingleton.getLibraries();
+         if (libraries.length > 0) {
+-            library = "lib" + libraries[libraries.length - 1] + ".so";
++            String last = libraries[libraries.length - 1];
++            if (last.indexOf('/') >= 0) {
++                return last;
++            }
++            library = "lib" + last + ".so";
+         } else {
+             library = "libmain.so";
+         }
+@@ -263,13 +267,15 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
+      * This method is called by SDL before loading the native shared libraries.
+      * It can be overridden to provide names of shared libraries to be loaded.
+      * The default implementation returns the defaults. It never returns null.
+-     * An array returned by a new implementation must at least contain "SDL2".
++     * An array returned by a new implementation must at least contain "SDL2_mkxp".
++     * Entries containing '/' are treated as absolute paths; load SDL2_mkxp before the
++     * main library so its DT_NEEDED libSDL2_mkxp.so resolves to the already-loaded one.
+      * Also keep in mind that the order the libraries are loaded may matter.
+-     * @return names of shared libraries to be loaded (e.g. "SDL2", "main").
++     * @return names of shared libraries to be loaded (e.g. "SDL2_mkxp", "main").
+      */
+     protected String[] getLibraries() {
+         return new String[] {
+-            "SDL2",
++            "SDL2_mkxp",
+             // "SDL2_image",
+             // "SDL2_mixer",
+             // "SDL2_net",
+diff --git a/android-project/app/src/main/java/org/libsdl/app/SDLAudioManager.java b/android-project/app/src/main/java/org/libsdl/mkxp/SDLAudioManager.java
+similarity index 99%
+rename from android-project/app/src/main/java/org/libsdl/app/SDLAudioManager.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/SDLAudioManager.java
+index 7c821a4..0a2cce8 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLAudioManager.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/SDLAudioManager.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import android.content.Context;
+ import android.media.AudioDeviceCallback;
+diff --git a/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java b/android-project/app/src/main/java/org/libsdl/mkxp/SDLControllerManager.java
+similarity index 99%
+rename from android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/SDLControllerManager.java
+index d6913f1..d0804d2 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLControllerManager.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/SDLControllerManager.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ import java.util.ArrayList;
+ import java.util.Collections;
+diff --git a/android-project/app/src/main/java/org/libsdl/app/SDLSurface.java b/android-project/app/src/main/java/org/libsdl/mkxp/SDLSurface.java
+similarity index 99%
+rename from android-project/app/src/main/java/org/libsdl/app/SDLSurface.java
+rename to android-project/app/src/main/java/org/libsdl/mkxp/SDLSurface.java
+index 0857e4b..aa6c8b4 100644
+--- a/android-project/app/src/main/java/org/libsdl/app/SDLSurface.java
++++ b/android-project/app/src/main/java/org/libsdl/mkxp/SDLSurface.java
+@@ -1,4 +1,4 @@
+-package org.libsdl.app;
++package org.libsdl.mkxp;
+ 
+ 
+ import android.content.Context;
+diff --git a/build-scripts/androidbuild.sh b/build-scripts/androidbuild.sh
+index 8145781..695fd53 100755
+--- a/build-scripts/androidbuild.sh
++++ b/build-scripts/androidbuild.sh
+@@ -87,7 +87,7 @@ sed -i -e "s|\"SDLActivity\"|\"$ACTIVITY\"|g" $BUILDPATH/app/src/main/AndroidMan
+ cat >"$ACTIVITY.java" <<__EOF__
+ package $APP;
+ 
+-import org.libsdl.app.SDLActivity;
++import org.libsdl.mkxp.SDLActivity;
+ 
+ public class $ACTIVITY extends SDLActivity
+ {
+diff --git a/build-scripts/androidbuildlibs.sh b/build-scripts/androidbuildlibs.sh
+index 0ee583a..db3575c 100755
+--- a/build-scripts/androidbuildlibs.sh
++++ b/build-scripts/androidbuildlibs.sh
+@@ -69,5 +69,5 @@ ndk-build \
+     APP_BUILD_SCRIPT=Android.mk \
+     APP_ABI="armeabi-v7a arm64-v8a x86 x86_64" \
+     APP_PLATFORM=android-16 \
+-    APP_MODULES="SDL2 SDL2_main" \
++    APP_MODULES="SDL2_mkxp SDL2_mkxp_main" \
+     $ndk_args
+diff --git a/build-scripts/test-versioning.sh b/build-scripts/test-versioning.sh
+index ed77715..72a3bb9 100755
+--- a/build-scripts/test-versioning.sh
++++ b/build-scripts/test-versioning.sh
+@@ -58,15 +58,15 @@ else
+     not_ok "CMakeLists.txt $version disagrees with SDL_version.h $ref_version"
+ fi
+ 
+-major=$(sed -ne 's/.*SDL_MAJOR_VERSION = \([0-9]*\);/\1/p' android-project/app/src/main/java/org/libsdl/app/SDLActivity.java)
+-minor=$(sed -ne 's/.*SDL_MINOR_VERSION = \([0-9]*\);/\1/p' android-project/app/src/main/java/org/libsdl/app/SDLActivity.java)
+-micro=$(sed -ne 's/.*SDL_MICRO_VERSION = \([0-9]*\);/\1/p' android-project/app/src/main/java/org/libsdl/app/SDLActivity.java)
++major=$(sed -ne 's/.*SDL_MAJOR_VERSION = \([0-9]*\);/\1/p' android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java)
++minor=$(sed -ne 's/.*SDL_MINOR_VERSION = \([0-9]*\);/\1/p' android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java)
++micro=$(sed -ne 's/.*SDL_MICRO_VERSION = \([0-9]*\);/\1/p' android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java)
+ version="${major}.${minor}.${micro}"
+ 
+ if [ "$ref_version" = "$version" ]; then
+     ok "SDLActivity.java $version"
+ else
+-    not_ok "android-project/app/src/main/java/org/libsdl/app/SDLActivity.java $version disagrees with SDL_version.h $ref_version"
++    not_ok "android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java $version disagrees with SDL_version.h $ref_version"
+ fi
+ 
+ major=$(sed -ne 's/^MAJOR_VERSION *= *//p' Makefile.os2)
+diff --git a/build-scripts/update-version.sh b/build-scripts/update-version.sh
+index 9b25c2a..2b5ce60 100755
+--- a/build-scripts/update-version.sh
++++ b/build-scripts/update-version.sh
+@@ -62,9 +62,9 @@ perl -w -pi -e 's/\A(set\(SDL_MAJOR_VERSION\s+)\d+/${1}'$MAJOR'/;' CMakeLists.tx
+ perl -w -pi -e 's/\A(set\(SDL_MINOR_VERSION\s+)\d+/${1}'$MINOR'/;' CMakeLists.txt
+ perl -w -pi -e 's/\A(set\(SDL_MICRO_VERSION\s+)\d+/${1}'$PATCH'/;' CMakeLists.txt
+ 
+-perl -w -pi -e 's/\A(.* SDL_MAJOR_VERSION = )\d+/${1}'$MAJOR'/;' android-project/app/src/main/java/org/libsdl/app/SDLActivity.java
+-perl -w -pi -e 's/\A(.* SDL_MINOR_VERSION = )\d+/${1}'$MINOR'/;' android-project/app/src/main/java/org/libsdl/app/SDLActivity.java
+-perl -w -pi -e 's/\A(.* SDL_MICRO_VERSION = )\d+/${1}'$PATCH'/;' android-project/app/src/main/java/org/libsdl/app/SDLActivity.java
++perl -w -pi -e 's/\A(.* SDL_MAJOR_VERSION = )\d+/${1}'$MAJOR'/;' android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java
++perl -w -pi -e 's/\A(.* SDL_MINOR_VERSION = )\d+/${1}'$MINOR'/;' android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java
++perl -w -pi -e 's/\A(.* SDL_MICRO_VERSION = )\d+/${1}'$PATCH'/;' android-project/app/src/main/java/org/libsdl/mkxp/SDLActivity.java
+ 
+ perl -w -pi -e 's/\A(MAJOR_VERSION\s*=\s*)\d+/${1}'$MAJOR'/;' Makefile.os2
+ perl -w -pi -e 's/\A(MINOR_VERSION\s*=\s*)\d+/${1}'$MINOR'/;' Makefile.os2
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index 34dfded..5fae63c 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -50,7 +50,7 @@
+ #include <unistd.h>
+ #include <dlfcn.h>
+ 
+-#define SDL_JAVA_PREFIX                               org_libsdl_app
++#define SDL_JAVA_PREFIX                               org_libsdl_mkxp
+ #define CONCAT1(prefix, class, function)              CONCAT2(prefix, class, function)
+ #define CONCAT2(prefix, class, function)              Java_##prefix##_##class##_##function
+ #define SDL_JAVA_INTERFACE(function)                  CONCAT1(SDL_JAVA_PREFIX, SDLActivity, function)
+@@ -512,7 +512,8 @@ static void register_methods(JNIEnv *env, const char *classname, JNINativeMethod
+     }
+ }
+ 
+-/* Library init */
++/* Library init: register the mkxp-specific Java backend only. SDL_main is still
++ * started exactly once by Java's SDLMain thread via nativeRunMain(). */
+ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
+ {
+     JNIEnv *env = NULL;
+@@ -524,10 +525,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
+         return JNI_VERSION_1_4;
+     }
+ 
+-    register_methods(env, "org/libsdl/app/SDLActivity", SDLActivity_tab, SDL_arraysize(SDLActivity_tab));
+-    register_methods(env, "org/libsdl/app/SDLInputConnection", SDLInputConnection_tab, SDL_arraysize(SDLInputConnection_tab));
+-    register_methods(env, "org/libsdl/app/SDLAudioManager", SDLAudioManager_tab, SDL_arraysize(SDLAudioManager_tab));
+-    register_methods(env, "org/libsdl/app/SDLControllerManager", SDLControllerManager_tab, SDL_arraysize(SDLControllerManager_tab));
++    register_methods(env, "org/libsdl/mkxp/SDLActivity", SDLActivity_tab, SDL_arraysize(SDLActivity_tab));
++    register_methods(env, "org/libsdl/mkxp/SDLInputConnection", SDLInputConnection_tab, SDL_arraysize(SDLInputConnection_tab));
++    register_methods(env, "org/libsdl/mkxp/SDLAudioManager", SDLAudioManager_tab, SDL_arraysize(SDLAudioManager_tab));
++    register_methods(env, "org/libsdl/mkxp/SDLControllerManager", SDLControllerManager_tab, SDL_arraysize(SDLControllerManager_tab));
+ 
+     return JNI_VERSION_1_4;
+ }
+diff --git a/src/hidapi/android/hid.cpp b/src/hidapi/android/hid.cpp
+index 34fda42..fa7899b 100644
+--- a/src/hidapi/android/hid.cpp
++++ b/src/hidapi/android/hid.cpp
+@@ -42,7 +42,7 @@
+ #define LOGD(...)
+ #endif
+ 
+-#define SDL_JAVA_PREFIX                                 org_libsdl_app
++#define SDL_JAVA_PREFIX                                 org_libsdl_mkxp
+ #define CONCAT1(prefix, class, function)                CONCAT2(prefix, class, function)
+ #define CONCAT2(prefix, class, function)                Java_ ## prefix ## _ ## class ## _ ## function
+ #define HID_DEVICE_MANAGER_JAVA_INTERFACE(function)     CONCAT1(SDL_JAVA_PREFIX, HIDDeviceManager, function)
+diff --git a/src/sensor/android/SDL_androidsensor.c b/src/sensor/android/SDL_androidsensor.c
+index 1b19791..9ee04f3 100644
+--- a/src/sensor/android/SDL_androidsensor.c
++++ b/src/sensor/android/SDL_androidsensor.c
+@@ -161,7 +161,9 @@ static void SDL_ANDROID_SensorUpdate(SDL_Sensor *sensor)
+     ASensorEvent event;
+     struct android_poll_source *source;
+ 
+-    if (ALooper_pollAll(0, NULL, &events, (void **)&source) == LOOPER_ID_USER) {
++    /* NDK r30 marks ALooper_pollAll() unavailable (obsoleted); ALooper_pollOnce()
++     * with a zero timeout is the documented replacement and returns the queue ident. */
++    if (ALooper_pollOnce(0, NULL, &events, (void **)&source) == LOOPER_ID_USER) {
+         SDL_zero(event);
+         while (ASensorEventQueue_getEvents(sensor->hwdata->eventqueue, &event, 1) > 0) {
+             SDL_PrivateSensorUpdate(sensor, 0, event.data, SDL_arraysize(event.data));
+diff --git a/src/video/android/SDL_androidevents.c b/src/video/android/SDL_androidevents.c
+index ad669f8..ba27f31 100644
+--- a/src/video/android/SDL_androidevents.c
++++ b/src/video/android/SDL_androidevents.c
+@@ -99,7 +99,7 @@ static void android_egl_context_backup(SDL_Window *window)
+ #endif
+ 
+ /*
+- * Android_ResumeSem and Android_PauseSem are signaled from Java_org_libsdl_app_SDLActivity_nativePause and Java_org_libsdl_app_SDLActivity_nativeResume
++ * Android_ResumeSem and Android_PauseSem are signaled from Java_org_libsdl_mkxp_SDLActivity_nativePause and Java_org_libsdl_mkxp_SDLActivity_nativeResume
+  * When the pause semaphore is signaled, if Android_PumpEvents_Blocking is used, the event loop will block until the resume signal is emitted.
+  *
+  * No polling necessary
+--- a/include/SDL_video.h
++++ b/include/SDL_video.h
+@@ -2154,6 +2154,16 @@
+ extern DECLSPEC void SDLCALL SDL_GL_SwapWindow(SDL_Window * window);
+ 
+ /**
++ * Update a window with OpenGL rendering and return the backend swap result.
++ *
++ * Tyranor mkxp-z Android addition: SDL_GL_SwapWindow() discards the result of
++ * the platform swap (EGL swap buffers on Android). The host first-frame
++ * contract needs to know whether the swap succeeded; 0 means success and a
++ * negative value is an SDL error.
++ */
++extern DECLSPEC int SDLCALL SDL_GL_SwapWindowWithResult(SDL_Window * window);
++
++/**
+  * Delete an OpenGL context.
+  *
+  * \param context the OpenGL context to be deleted
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -526,7 +526,7 @@
+ 
+ extern int SDL_GetPointDisplayIndex(const SDL_Point *point);
+ 
+-extern int SDL_GL_SwapWindowWithResult(SDL_Window *window);
++extern DECLSPEC int SDLCALL SDL_GL_SwapWindowWithResult(SDL_Window *window);
+ 
+ #endif /* SDL_sysvideo_h_ */
+ 
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -4107,7 +4107,7 @@
+     }
+ }
+ 
+-int SDL_GL_SwapWindowWithResult(SDL_Window *window)
++DECLSPEC int SDLCALL SDL_GL_SwapWindowWithResult(SDL_Window *window)
+ {
+     CHECK_WINDOW_MAGIC(window, -1);
+ 
+--- a/meson.build
++++ b/meson.build
+@@ -1207,5 +1207,5 @@
+-sdl2 = library('sdl2',
++sdl2 = library('SDL2_mkxp',
+     all_sources,
+     include_directories : core_inc,
+     c_args : core_args + (angle_dep.found() ? ['-DSDL_VIDEO_STATIC_ANGLE', '-DKHRONOS_STATIC'] : []),
+     link_args : core_ldflags,

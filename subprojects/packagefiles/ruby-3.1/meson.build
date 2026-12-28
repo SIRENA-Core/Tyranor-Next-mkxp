@@ -68,7 +68,7 @@ ruby = declare_dependency(
                 'AR=' + run_command(subproject('common').get_variable('quotetool'), subproject('common').get_variable('ar'), check: true).stdout().strip(),
                 'RANLIB=' + run_command(subproject('common').get_variable('quotetool'), subproject('common').get_variable('ranlib'), check: true).stdout().strip(),
                 'AS=false',
-                'LD=false',
+                'LD=' + (host_machine.system() == 'android' ? run_command(subproject('common').get_variable('quotetool'), meson.get_compiler('c').cmd_array(), check: true).stdout().strip() + ' -shared' : 'false'),
                 'NM=false',
                 'OBJCOPY=false',
                 'OBJDUMP=false',
@@ -76,7 +76,7 @@ ruby = declare_dependency(
                 'CFLAGS=' + run_command(subproject('common').get_variable('quotetool'), cflags, check: true).stdout().strip() + ' ' + get_option('cflags'),
                 'CXXFLAGS=' + run_command(subproject('common').get_variable('quotetool'), cppflags, check: true).stdout().strip() + ' ' + get_option('cppflags'),
                 'LDFLAGS=' + run_command(subproject('common').get_variable('quotetool'), ldflags, check: true).stdout().strip() + ' ' + get_option('ldflags'),
-            ],
+            ] + (host_machine.system() == 'android' and host_machine.cpu_family() == 'aarch64' ? ['--with-coroutine=arm64'] : []),
             cross_configure_options: [
                 '--host=@HOST@',
                 '--host=' + subproject('common').get_variable('host_triplet'),
@@ -187,7 +187,6 @@ ruby = declare_dependency(
         meson.project_build_root() / 'build' / 'ext' / 'racc' / 'cparse' / 'cparse.a',
         meson.project_build_root() / 'build' / 'ext' / 'rbconfig' / 'sizeof' / 'sizeof.a',
         meson.project_build_root() / 'build' / 'ext' / 'ripper' / 'ripper.a',
-        meson.project_build_root() / 'build' / 'ext' / 'socket' / 'socket.a',
         meson.project_build_root() / 'build' / 'ext' / 'stringio' / 'stringio.a',
         meson.project_build_root() / 'build' / 'ext' / 'strscan' / 'strscan.a',
         meson.project_build_root() / 'build' / 'ext' / 'zlib' / 'zlib.a',
@@ -204,7 +203,7 @@ ruby = declare_dependency(
         meson.project_build_root() / 'build' / 'enc' / 'libenc.a',
         meson.project_build_root() / 'build' / 'enc' / 'libtrans.a',
         meson.project_build_root() / 'build' / 'libruby-static.a',
-    ],
+    ] + (host_machine.system() == 'android' ? [] : [meson.project_build_root() / 'build' / 'ext' / 'socket' / 'socket.a']),
 )
 
 ruby_build_dir = meson.project_build_root()

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Isolated pkg-config wrapper for the Android cross build.
+# Generates .pc files for NDK system libraries (GLESv2/EGL) and hides host
+# pkg-config paths so host libraries can never leak into the target build.
+set -eu
+
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-$HOME/android-ndk-r30}}"
+if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+    echo "mkxp-pkg-config: ANDROID_NDK_HOME is not set or missing" >&2
+    exit 1
+fi
+
+case "$(uname -s)" in
+    Linux) HOST_TAG=linux-x86_64 ;;
+    Darwin) HOST_TAG=darwin-x86_64 ;;
+    *) echo "mkxp-pkg-config: unsupported host $(uname -s)" >&2; exit 1 ;;
+esac
+
+SYSROOT="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot"
+LIBDIR="$SYSROOT/usr/lib/aarch64-linux-android/26"
+PCDIR="${TMPDIR:-/tmp}/mkxp-android-pc-$(id -u)"
+mkdir -p "$PCDIR"
+
+write_pc() {
+    name="$1"
+    libs="$2"
+    cat > "$PCDIR/$name.pc" <<EOF
+prefix=$SYSROOT/usr
+includedir=$SYSROOT/usr/include
+libdir=$LIBDIR
+Name: $name
+Description: Android NDK $name
+Version: 1.0
+Libs: -L$LIBDIR $libs
+Cflags: -I$SYSROOT/usr/include
+EOF
+}
+
+write_pc glesv2 "-lGLESv2"
+write_pc egl "-lEGL"
+write_pc opensl "-lOpenSLES"
+
+export PKG_CONFIG_LIBDIR="$PCDIR"
+export PKG_CONFIG_PATH=""
+exec pkg-config "$@"

@@ -1,0 +1,14 @@
+#ifndef SDL_AUDIO_STUB_H
+#define SDL_AUDIO_STUB_H
+#include <SDL.h>
+#define AUDIO_U8 0x0008
+#define AUDIO_S8 0x8008
+#define AUDIO_U16LSB 0x0010
+#define AUDIO_S16LSB 0x8010
+#define AUDIO_U16MSB 0x1010
+#define AUDIO_S16MSB 0x9010
+#define AUDIO_S32LSB 0x8020
+#define AUDIO_S32MSB 0x9020
+#define AUDIO_F32LSB 0x8120
+#define AUDIO_F32MSB 0x9120
+#endif

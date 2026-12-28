@@ -28,6 +28,7 @@
 #include <SDL_atomic.h>
 #include <SDL_gamecontroller.h>
 
+#include <atomic>
 #include <string>
 
 #include <stdint.h>
@@ -102,6 +103,9 @@ public:
     void requestSettingsMenu();
 
 	void requestTerminate();
+	/* Tyranor Android host: pause/resume gameplay (audio + RGSS thread sync point). */
+	void requestPause();
+	void requestResume();
 
 	bool getFullscreen() const;
 	bool getShowCursor() const;
@@ -121,6 +125,8 @@ private:
 	static int eventFilter(void *, SDL_Event*);
 
 	void resetInputStates();
+	void pauseGameplay(RGSSThreadData &rtData);
+	void resumeGameplay(RGSSThreadData &rtData);
 	void setFullscreen(SDL_Window *, bool mode);
 	void updateCursorState(bool inWindow,
 	                       const SDL_Rect &screen);
@@ -128,12 +134,18 @@ private:
 
 	bool fullscreen;
 	bool showCursor;
+	/* Pause/resume can be requested from the event loop (REQUEST_PAUSE/RESUME)
+	 * and from the SDL event filter, which SDL_PushEvent may run on the Java UI
+	 * thread. pauseLock serializes the whole transition (audio + SyncPoint) so
+	 * there is exactly one owner; paused is atomic for lock-free diagnostics. */
+	std::atomic<bool> paused;
     
     SDL_GameController *ctrl;
     
 	AtomicFlag msgBoxDone;
     
     SDL_mutex *textInputLock;
+    SDL_mutex *pauseLock;
 
 	struct
 	{
@@ -199,8 +211,12 @@ private:
 
 struct SyncPoint
 {
-	/* Used by eventFilter to control sleep/wakeup */
-	void haltThreads();
+	/* Used by eventFilter to control sleep/wakeup. Never blocks forever: a
+	 * deferred pause keeps mainSync locked and returns so the event thread can
+	 * still process quit/input; an abort on rqTerm/rqTermAck releases all locks. */
+	enum class HaltOutcome { Halted, Deferred, Aborted };
+	HaltOutcome haltThreads(const AtomicFlag &rqTerm, const AtomicFlag &rqTermAck,
+	                        int timeoutMs = 250);
 	void resumeThreads();
 
 	/* Used by RGSS thread */
@@ -219,6 +235,7 @@ private:
 		void lock();
 		void unlock(bool multi);
 		void waitForUnlock();
+		bool waitForUnlock(int timeoutMs, const AtomicFlag *abortA, const AtomicFlag *abortB);
 
 		AtomicFlag locked;
 		SDL_mutex *mut;
@@ -268,6 +285,9 @@ struct RGSSThreadData
 	Config config;
 
 	std::string rgssErrorMsg;
+
+    int errorCode = 0;
+    const char *errorStage = nullptr;
 
 	RGSSThreadData(EventThread *ethread,
 	               const char *argv0,

@@ -21,6 +21,7 @@
 
 #include "audio/audio.h"
 #include "filesystem/filesystem.h"
+#include "android/platform/overlay.h"
 #include "display/graphics.h"
 #include "display/font.h"
 #include "system/system.h"
@@ -39,6 +40,7 @@
 
 #include "sharedstate.h"
 #include "eventthread.h"
+#include "host_hooks.h"
 
 #include <vector>
 #include "util/rapidcsv.h"
@@ -98,6 +100,7 @@ void audioBindingInit();
 void graphicsBindingInit();
 
 void fileIntBindingInit();
+void overlayBindingInit();
 
 #ifdef MKXPZ_MINIFFI
 void MiniFFIBindingInit();
@@ -183,6 +186,7 @@ static void mriBindingInit() {
     graphicsBindingInit();
     
     fileIntBindingInit();
+    overlayBindingInit();
     
 #ifdef MKXPZ_MINIFFI
     MiniFFIBindingInit();
@@ -352,6 +356,12 @@ RB_METHOD(mkxpDelta) {
 
 RB_METHOD(mkxpDataDirectory) {
     RB_UNUSED_PARAM;
+    
+    if (tyoverlay::Overlay *ov = shState->fileSystem().overlay()) {
+        // With the write overlay active, the logical writable game directory is
+        // the lower root; absolute paths under it map back into the overlay.
+        return rb_utf8_str_new_cstr(ov->lowerRoot().c_str());
+    }
     
     const std::string &path = shState->config().customDataPath;
     const char *s = path.empty() ? "." : path.c_str();
@@ -568,6 +578,9 @@ RB_METHOD_GUARD(mkxpAddPath) {
     SafeStringValue(path);
     if (mountpoint != Qnil) SafeStringValue(mountpoint);
     
+    if (!mkxp_host_hooks::allowMountPath(RSTRING_PTR(path)))
+        rb_raise(rb_eRuntimeError, "System.mount is disabled on this host");
+    
     const char *mp = (mountpoint == Qnil) ? 0 : RSTRING_PTR(mountpoint);
     
     bool rl = true;
@@ -586,6 +599,9 @@ RB_METHOD_GUARD(mkxpRemovePath) {
     VALUE path, reload;
     rb_scan_args(argc, argv, "11", &path, &reload);
     SafeStringValue(path);
+    
+    if (!mkxp_host_hooks::allowMountPath(RSTRING_PTR(path)))
+        rb_raise(rb_eRuntimeError, "System.unmount is disabled on this host");
     
     bool rl = true;
     if (reload != Qnil)
@@ -672,6 +688,9 @@ RB_METHOD_GUARD(mkxpLaunch) {
     rb_scan_args(argc, argv, "11", &cmdname, &args);
     SafeStringValue(cmdname);
     
+    if (!mkxp_host_hooks::allowProcessLaunch())
+        rb_raise(rb_eRuntimeError, "System.launch is not available on this host");
+    
     std::string command(OPENCMD);
     command += "\""; command += RSTRING_PTR(cmdname); command += "\"";
     
@@ -733,13 +752,14 @@ RB_METHOD_GUARD_END
 
 json5pp::value loadUserSettings() {
     json5pp::value ret;
-    VALUE cpath = rb_utf8_str_new_cstr(shState->config().userConfPath.c_str());
+    const std::string &cpath = shState->config().userConfPath;
     
-    if (rb_funcall(rb_cFile, rb_intern("exists?"), 1, cpath) == Qtrue) {
-        VALUE f = rb_funcall(rb_cFile, rb_intern("open"), 2, cpath, rb_str_new("r", 1));
-        VALUE data = rb_funcall(f, rb_intern("read"), 0);
-        rb_funcall(f, rb_intern("close"), 0);
-        ret = json5pp::parse5(RSTRING_PTR(data));
+    if (!cpath.empty() && mkxp_fs::fileExists(cpath.c_str())) {
+        try {
+            ret = json5pp::parse5(mkxp_fs::contentsOfFileAsString(cpath.c_str()));
+        } catch (...) {
+            ret = json5pp::value(0);
+        }
     }
     
     if (!ret.is_object())
@@ -749,8 +769,10 @@ json5pp::value loadUserSettings() {
 }
 
 void saveUserSettings(json5pp::value &settings) {
+    // Host-managed configuration file outside the game overlay: use the
+    // low-level file API so the game overlay Ruby hooks are not involved.
     VALUE cpath = rb_utf8_str_new_cstr(shState->config().userConfPath.c_str());
-    VALUE f = rb_funcall(rb_cFile, rb_intern("open"), 2, cpath, rb_str_new("w", 1));
+    VALUE f = rb_file_open_str(cpath, "w");
     rb_funcall(f, rb_intern("write"), 1, rb_utf8_str_new_cstr(settings.stringify5(json5pp::rule::space_indent<>()).c_str()));
     rb_funcall(f, rb_intern("close"), 0);
 }
@@ -845,11 +867,17 @@ static VALUE evalString(VALUE string, VALUE filename, int *state) {
     return rb_protect((VALUE(*)(VALUE))evalHelper, (VALUE)&arg, state);
 }
 
+static void reportScriptLoadError(const std::string &message) {
+    mkxp_host_hooks::notifyScriptError(mkxp_host_hooks::SCRIPT_ERROR_SCRIPT_LOAD,
+                                       "SCRIPT_LOAD");
+    showMsg(message);
+}
+
 static void runCustomScript(const std::string &filename) {
     std::string scriptData;
     
     if (!readFileSDL(filename.c_str(), scriptData)) {
-        showMsg(std::string("Unable to open '") + filename + "'");
+        reportScriptLoadError(std::string("Unable to open '") + filename + "'");
         return;
     }
     
@@ -959,12 +987,12 @@ static void runRMXPScripts(BacktraceData &btData) {
     const std::string &scriptPack = conf.game.scripts;
     
     if (scriptPack.empty()) {
-        showMsg("No script file has been specified. Check the game's INI and try again.");
+        reportScriptLoadError("No script file has been specified. Check the game's INI and try again.");
         return;
     }
     
     if (!shState->fileSystem().exists(scriptPack.c_str())) {
-        showMsg("Unable to load scripts from '" + scriptPack + "'");
+        reportScriptLoadError("Unable to load scripts from '" + scriptPack + "'");
         return;
     }
     
@@ -975,12 +1003,12 @@ static void runRMXPScripts(BacktraceData &btData) {
     try {
         scriptArray = kernelLoadDataInt(scriptPack.c_str(), false, false);
     } catch (const Exception &e) {
-        showMsg(std::string("Failed to read script data: ") + e.msg);
+        reportScriptLoadError(std::string("Failed to read script data: ") + e.msg);
         return;
     }
     
     if (!RB_TYPE_P(scriptArray, RUBY_T_ARRAY)) {
-        showMsg("Failed to read script data");
+        reportScriptLoadError("Failed to read script data");
         return;
     }
     
@@ -1027,7 +1055,7 @@ static void runRMXPScripts(BacktraceData &btData) {
             snprintf(buffer, sizeof(buffer), "Error decoding script %ld: '%s'", i,
                      RSTRING_PTR(scriptName));
             
-            showMsg(buffer);
+            reportScriptLoadError(buffer);
             
             break;
         }
@@ -1113,6 +1141,8 @@ static void runRMXPScripts(BacktraceData &btData) {
 }
 
 static void showExc(VALUE exc, const BacktraceData &btData) {
+    mkxp_host_hooks::notifyScriptError(mkxp_host_hooks::SCRIPT_ERROR_SCRIPT_RUNTIME,
+                                       "SCRIPT_RUNTIME");
     VALUE bt = rb_funcall2(exc, rb_intern("backtrace"), 0, NULL);
     VALUE msg = rb_funcall2(exc, rb_intern("message"), 0, NULL);
     VALUE bt0 = rb_ary_entry(bt, 0);
@@ -1241,6 +1271,8 @@ static void mriBindingExecute() {
          VALUE msg = rb_funcall(exc, rb_intern("message"), 0);
          #endif
          */
+        mkxp_host_hooks::notifyScriptError(mkxp_host_hooks::SCRIPT_ERROR_RUBY_INIT,
+                                           "RUBY_INIT");
         showMsg("An error occurred while initializing Ruby. (Invalid JIT settings?)");
         ruby_cleanup(state);
         shState->rtData().rqTermAck.set();

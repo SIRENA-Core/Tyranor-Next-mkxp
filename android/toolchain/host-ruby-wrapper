@@ -1,0 +1,6 @@
+#!/bin/sh
+# Wrapper for the user-space host Ruby (baseruby) extracted from Ubuntu .deb.
+P="$(cd "$(dirname "$0")/../.." && pwd)"
+export LD_LIBRARY_PATH="$P/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export RUBYLIB="$P/usr/lib/ruby/3.3.0:$P/usr/lib/x86_64-linux-gnu/ruby/3.3.0${RUBYLIB:+:$RUBYLIB}"
+exec "$P/usr/bin/ruby3.3" "$@"

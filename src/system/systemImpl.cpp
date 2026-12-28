@@ -15,10 +15,33 @@
 #endif
 
 #include <SDL_loadso.h>
+#include <SDL_locale.h>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
 std::string systemImpl::getSystemLanguage() {
+#if defined(__ANDROID__)
+    SDL_Locale *locales = SDL_GetPreferredLocales();
+    std::string result = "en_US";
+    if (locales != nullptr) {
+        if (locales[0].language != nullptr) {
+            result = locales[0].language;
+            if (locales[0].country != nullptr && locales[0].country[0] != '\0')
+                result += std::string("_") + locales[0].country;
+        }
+        SDL_free(locales);
+    }
+    for (size_t i = 0; i < result.size(); ++i) {
+        if (result[i] == '-')
+            result[i] = '_';
+        else if (result[i] == '.') {
+            result.resize(i);
+            break;
+        }
+    }
+    return result;
+#else
     static char buf[50] = {0};
 #if defined(__WIN32__)
     wchar_t wbuf[50] = {0};
@@ -41,6 +64,7 @@ std::string systemImpl::getSystemLanguage() {
         }
     }
     return std::string(buf);
+#endif
 }
 
 std::string systemImpl::getUserName() {
@@ -50,10 +74,10 @@ std::string systemImpl::getUserName() {
     // with Ruby instead, should fix getting it from WinAPI at some point
     return std::string("unused");
 #else
-    char ret[30];
+    char ret[30] = {0};
     char *username = getenv("USER");
     if (username)
-        strncpy(ret, username, sizeof(ret));
+        strncpy(ret, username, sizeof(ret) - 1);
     return std::string(ret);
 #endif
     

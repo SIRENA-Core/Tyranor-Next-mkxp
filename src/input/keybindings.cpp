@@ -23,6 +23,7 @@
 
 #include "config.h"
 #include "util.h"
+#include "util/path-util.h"
 
 #include <stdio.h>
 
@@ -172,7 +173,9 @@ struct Header
 static void buildPath(const std::string &dir, uint32_t rgssVersion,
                       char *out, size_t outSize)
 {
-	snprintf(out, outSize, "%skeybindings.mkxp%u", dir.c_str(), rgssVersion);
+	std::string path = mkxp_path::joinPath(
+		dir, std::string("keybindings.mkxp") + std::to_string(rgssVersion));
+	snprintf(out, outSize, "%s", path.c_str());
 }
 
 static bool writeBindings(const BDescVec &d, const std::string &dir,

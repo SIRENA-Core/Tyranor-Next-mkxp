@@ -295,6 +295,15 @@
     // "gameFolder": ".",
 
 
+    // Tyranor Android write overlay root directory. When set, the game
+    // directory is treated as a read-only lower layer and writes are stored
+    // under <overlayRoot>/upper with metadata in <overlayRoot>/meta.
+    // Must be an absolute per-game private directory outside the game folder.
+    // (default: disabled)
+    //
+    // "overlayRoot": "/path/to/private/game/overlay",
+
+
     // Use either right or left Alt + Enter to toggle
     // fullscreen
     // (default: disabled)

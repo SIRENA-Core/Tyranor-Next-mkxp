@@ -41,6 +41,7 @@
 #include "texpool.h"
 #include "shader.h"
 #include "filesystem.h"
+#include "android/platform/overlay.h"
 #include "font.h"
 #include "eventthread.h"
 #include "graphics.h"
@@ -54,6 +55,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unistd.h>
 
 extern "C" {
 #include "libnsgif/libnsgif.h"
@@ -2826,7 +2828,34 @@ void Bitmap::saveToFile(const char *filename)
         }
     }
     
-    std::string fn_normalized = shState->fileSystem().normalize(filename, 1, 1);
+    // Tyranor write overlay: write managed paths through a same-volume temp
+    // file and atomically publish into upper/. When the overlay is active,
+    // unmanaged/private paths are rejected instead of writing through to the
+    // real filesystem.
+    tyoverlay::Overlay *ov = shState->fileSystem().overlay();
+    std::string overlayRel;
+    std::string tempPath;
+    bool overlayMode = false;
+    if (ov) {
+        try {
+            std::string rel = ov->resolvePath(filename);
+            if (rel.empty()) {
+                if (!p->surface && !p->megaSurface)
+                    SDL_FreeSurface(surf);
+                throw Exception(Exception::MKXPError, "Failed to save bitmap: path is a directory");
+            }
+            overlayRel = rel;
+            overlayMode = true;
+            tempPath = ov->allocateTempPath();
+        } catch (const tyoverlay::OverlayError &e) {
+            if (!p->surface && !p->megaSurface)
+                SDL_FreeSurface(surf);
+            if (e.code() == tyoverlay::ErrorCode::Unmanaged)
+                throw Exception(Exception::MKXPError, "Failed to save bitmap: path outside overlay");
+            throw Exception(Exception::MKXPError, "Failed to save bitmap: overlay path rejected");
+        }
+    }
+    std::string fn_normalized = overlayMode ? tempPath : shState->fileSystem().normalize(filename, 1, 1);
     int rc;
     switch (filetype) {
         case 2:
@@ -2843,7 +2872,24 @@ void Bitmap::saveToFile(const char *filename)
     if (!p->surface && !p->megaSurface)
         SDL_FreeSurface(surf);
     
-    if (rc) throw Exception(Exception::SDLError, "%s", SDL_GetError());
+    if (rc) {
+        if (overlayMode)
+            ::unlink(tempPath.c_str());
+        throw Exception(Exception::SDLError, "%s", SDL_GetError());
+    }
+
+    if (overlayMode) {
+        std::string bytes;
+        bool readOk = readFile(tempPath.c_str(), bytes);
+        ::unlink(tempPath.c_str());
+        if (!readOk)
+            throw Exception(Exception::MKXPError, "Failed to read temporary bitmap");
+        try {
+            ov->writeFile(overlayRel, bytes, false);
+        } catch (const tyoverlay::OverlayError &) {
+            throw Exception(Exception::MKXPError, "Failed to save bitmap into overlay");
+        }
+    }
 }
 
 void Bitmap::hueChange(int hue)

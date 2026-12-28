@@ -1,0 +1,7 @@
+{
+  "gameTitle": "Tyranor MV Probe",
+  "locale": "en_US",
+  "windowWidth": 816,
+  "windowHeight": 624,
+  "note": "Original minimal System.json for scan/migration fixture; not a full MV database."
+}

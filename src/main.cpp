@@ -23,7 +23,9 @@
 #  define VK_NO_PROTOTYPES
 #endif
 
+#if !defined(__ANDROID__)
 #include "icon.png.xxd"
+#endif
 
 #include <alc.h>
 #include <alext.h>
@@ -49,6 +51,7 @@
 #include "filesystem/filesystem.h"
 
 #include "system/system.h"
+#include "host_hooks.h"
 
 #if defined(__WIN32__)
 #include "resource.h"
@@ -86,14 +89,16 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #ifndef MKXPZ_INIT_GL_LATER
 #define GLINIT_SHOWERROR(s) showInitError(s)
 #else
-#define GLINIT_SHOWERROR(s) rgssThreadError(threadData, s)
+#define GLINIT_SHOWERROR(s) rgssThreadError(threadData, s, mkxp_host_hooks::STARTUP_ERROR_GL_INIT, "GL_INIT")
 #endif
 
 #ifdef MKXPZ_HAVE_ANGLE
 bool mkxp_use_angle = true;
 #endif // MKXPZ_HAVE_ANGLE
 
-static void rgssThreadError(RGSSThreadData *rtData, const std::string &msg);
+static void rgssThreadError(RGSSThreadData *rtData, const std::string &msg,
+                            int errorCode = mkxp_host_hooks::STARTUP_ERROR_NATIVE_RUNTIME,
+                            const char *stage = "RGSS");
 static void showInitError(const std::string &msg);
 
 static void mkxp_setenv(const char *key, const char *value) {
@@ -154,7 +159,8 @@ int rgssThreadFun(void *userdata) {
   ALCcontext *alcCtx = alcCreateContext(threadData->alcDev, attrs);
 
   if (!alcCtx) {
-    rgssThreadError(threadData, "Error creating OpenAL context");
+    rgssThreadError(threadData, "Error creating OpenAL context",
+                    mkxp_host_hooks::STARTUP_ERROR_AUDIO_INIT, "AUDIO_CONTEXT");
     return 0;
   }
 
@@ -163,14 +169,40 @@ int rgssThreadFun(void *userdata) {
   try {
     SharedState::initInstance(threadData);
   } catch (const Exception &exc) {
-    rgssThreadError(threadData, exc.msg);
+    rgssThreadError(threadData, exc.msg, mkxp_host_hooks::STARTUP_ERROR_NATIVE_RUNTIME,
+                    "SHARED_STATE");
+    alcDestroyContext(alcCtx);
+
+    return 0;
+  } catch (const std::exception &) {
+    rgssThreadError(threadData, "Shared state initialization failed",
+                    mkxp_host_hooks::STARTUP_ERROR_NATIVE_RUNTIME, "SHARED_STATE");
+    alcDestroyContext(alcCtx);
+
+    return 0;
+  } catch (...) {
+    rgssThreadError(threadData, "Shared state initialization failed",
+                    mkxp_host_hooks::STARTUP_ERROR_NATIVE_RUNTIME, "SHARED_STATE");
     alcDestroyContext(alcCtx);
 
     return 0;
   }
 
-  /* Start script execution */
-  scriptBinding->execute();
+  /* Start script execution. A binding/startup exception (for example the
+   * overlay Ruby adapter failing to install) must become a typed startup
+   * failure instead of escaping this thread and calling std::terminate. */
+  try {
+    scriptBinding->execute();
+  } catch (const Exception &exc) {
+    rgssThreadError(threadData, exc.msg,
+                    mkxp_host_hooks::SCRIPT_ERROR_NATIVE_RUNTIME, "SCRIPT_BINDING");
+  } catch (const std::exception &) {
+    rgssThreadError(threadData, "Script binding failed",
+                    mkxp_host_hooks::SCRIPT_ERROR_NATIVE_RUNTIME, "SCRIPT_BINDING");
+  } catch (...) {
+    rgssThreadError(threadData, "Script binding failed",
+                    mkxp_host_hooks::SCRIPT_ERROR_NATIVE_RUNTIME, "SCRIPT_BINDING");
+  }
 
   threadData->rqTermAck.set();
   threadData->ethread->requestTerminate();
@@ -192,8 +224,11 @@ static void printRgssVersion(int ver) {
   Debug() << buf;
 }
 
-static void rgssThreadError(RGSSThreadData *rtData, const std::string &msg) {
+static void rgssThreadError(RGSSThreadData *rtData, const std::string &msg,
+                            int errorCode, const char *stage) {
   rtData->rgssErrorMsg = msg;
+  rtData->errorCode = errorCode;
+  rtData->errorStage = stage;
   rtData->ethread->requestTerminate();
   rtData->rqTermAck.set();
 }
@@ -203,6 +238,7 @@ static void showInitError(const std::string &msg) {
   SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "mkxp-z", msg.c_str(), 0);
 }
 
+#if !defined(__ANDROID__)
 static void setupWindowIcon(const Config &conf, SDL_Window *win) {
   SDL_RWops *iconSrc;
 
@@ -218,6 +254,7 @@ static void setupWindowIcon(const Config &conf, SDL_Window *win) {
     SDL_FreeSurface(iconImg);
   }
 }
+#endif // !__ANDROID__
 
 static SDL_Window *initVideo(const Config &conf) {
   Uint32 winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_ALLOW_HIGHDPI;
@@ -240,11 +277,40 @@ static SDL_Window *initVideo(const Config &conf) {
   return window;
 }
 
-int main(int argc, char *argv[]) {
+/*
+ * M0 Android build (android/meson.build) links with -Wl,-u,SDL_main and
+ * starts the engine through SDL_main (main) after parsing --mkxp-game=.
+ * The host prototype entry (android/platform/mkxp_engine_entry.cpp) is a
+ * separate mkxp_android_run_engine() symbol and does not define SDL_main, so
+ * this entry stays compiled on Android until it replaces the M0 path.
+ */
+extern "C" int mkxp_legacy_main(int argc, char *argv[]) {
+#ifdef __ANDROID__
+    /* Android host passes managed paths as --mkxp-* arguments. Strip them from
+     * the arguments visible to Ruby and switch to the requested game folder. */
+    {
+        int kept = 1;
+        for (int i = 1; i < argc; ++i) {
+            if (std::strncmp(argv[i], "--mkxp-game=", 12) == 0) {
+                if (!mkxp_fs::setCurrentDirectory(argv[i] + 12)) {
+                    Debug() << "Unable to switch to Android game directory";
+                    return 1;
+                }
+            } else {
+                argv[kept++] = argv[i];
+            }
+        }
+        argc = kept;
+    }
+#endif
+
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 
     SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+    /* On Android keep the event thread responsive while paused/backgrounded
+     * instead of blocking inside SDL's PumpEvents until resume. */
+    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
 
     SDL_SetHint(
       SDL_HINT_OPENGL_ES_DRIVER,
@@ -650,10 +716,12 @@ int main(int argc, char *argv[]) {
 
     /* OSX and Windows have their own native ways of
      * dealing with icons; don't interfere with them */
+#if !defined(__ANDROID__)
 #ifdef __LINUX__
     setupWindowIcon(conf, win);
 #else
     (void)setupWindowIcon;
+#endif
 #endif
 
     ALCdevice *alcDev = alcOpenDevice(0);
@@ -767,6 +835,12 @@ int main(int argc, char *argv[]) {
 
     return 0;
 }
+
+#if !defined(__ANDROID__)
+int main(int argc, char *argv[]) {
+    return mkxp_legacy_main(argc, argv);
+}
+#endif
 
 static SDL_GLContext initGL(SDL_Window *win, Config &conf,
                             RGSSThreadData *threadData) {

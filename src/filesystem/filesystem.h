@@ -32,6 +32,8 @@ namespace mkxp_fs = filesystemImpl;
 struct FileSystemPrivate;
 class SharedFontState;
 
+namespace tyoverlay { class Overlay; }
+
 class FileSystem
 {
 public:
@@ -41,6 +43,13 @@ public:
 
 	void addPath(const char *path, const char *mountpoint = 0, bool reload = false);
     void removePath(const char *path, bool reload = false);
+
+	/* Tyranor Android write overlay integration. When attached, reads and
+	 * queries are resolved through the overlay (upper first, then lower with
+	 * whiteout/opaque masks) and fall back to PhysFS for RTP and archives.
+	 * Writes are never performed through PhysFS. */
+	void attachOverlay(tyoverlay::Overlay *overlay);
+	tyoverlay::Overlay *overlay() const;
 
 	/* Call these after the last 'addPath()' */
 	void createPathCache();
