@@ -1,0 +1,33 @@
+name: Android host checks
+
+on:
+  push:
+    branches: [tyn, tyranor-integration]
+  pull_request:
+    branches: [tyn]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ ruby
+      - name: Native host checks (contract, bridge, pause, overlay, UTF-16 INI, Ruby adapter mock)
+        run: bash android/tests/run_native_checks.sh
+      - name: Java host logic tests
+        run: bash android/host/tests/run_java_checks.sh
+      - name: Fixture consistency
+        run: |
+          python3 android/probe/tools/build_rgss_fixtures.py --check
+          python3 android/probe/tools/verify_fixtures.py
+          python3 android/probe/tools/ruby_marshal.py
