@@ -1,6 +1,6 @@
 #!/bin/sh
 # Wrapper for user-space bison extracted from Ubuntu .deb: point bison at its
 # relocated m4sugar data files under LOCAL_PREFIX.
-P="$(cd "$(dirname "$0")/../.." && pwd)"
+P="${MKXP_LOCAL_PREFIX:-$HOME/local}"
 export BISON_PKGDATADIR="$P/usr/share/bison"
 exec "$P/usr/bin/bison.bin" "$@"

@@ -52,7 +52,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: subprojects/packagecache
-          key: android-wrap-v1-${{ runner.os }}-${{ hashFiles('subprojects/*.wrap') }}
+          key: android-wrap-v2-${{ runner.os }}-${{ hashFiles('subprojects/*.wrap', 'subprojects/packagefiles/**', 'android/sdl2/patches/**') }}
       - name: Compile MRI, SDL2 and mkxp-z (arm64-v8a, API 26)
         run: bash android/build-android.sh all
       - name: Verify ELF and collect artifacts

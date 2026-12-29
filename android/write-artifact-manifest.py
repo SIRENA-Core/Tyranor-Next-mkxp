@@ -27,6 +27,9 @@ def main():
     if args.with_libcxx:
         libraries.append(identity(args.dest / 'libs/arm64-v8a/libc++_shared.so'))
     manifest = {
+        'schema': 1,
+        'abi': 'arm64-v8a',
+        'api': 26,
         'library': kernel['name'],
         'sha256': kernel['sha256'],
         'size': kernel['size'],
@@ -35,7 +38,10 @@ def main():
         'overlayFormatVersion': 1,
         'libraries': libraries,
     }
-    (args.dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    target = args.dest / 'manifest.json'
+    temp = args.dest / 'manifest.json.tmp'
+    temp.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    temp.replace(target)
 
 
 if __name__ == '__main__':

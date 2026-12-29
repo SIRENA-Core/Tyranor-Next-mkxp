@@ -21,8 +21,10 @@ if [ ! -x "$STRIP" ]; then
 fi
 STAGE="$(mktemp -d /tmp/mkxp-collect.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
+OUT_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/mkxp-collect-out.XXXXXX")"
+trap 'rm -rf "$STAGE" "$OUT_STAGE"' EXIT
 
-mkdir -p "$DEST/libs/arm64-v8a" "$DEST/stripped/arm64-v8a" "$DEST/evidence"
+mkdir -p "$OUT_STAGE/libs/arm64-v8a" "$OUT_STAGE/stripped/arm64-v8a" "$OUT_STAGE/evidence"
 
 MKXP_SO="$BUILD/android/libmkxp-z.so"
 if [[ ! -f "$MKXP_SO" ]]; then
@@ -32,18 +34,32 @@ if [[ ! -f "$MKXP_SO" ]]; then
     echo "[collect] ERROR: missing libmkxp-z.so under $BUILD" >&2
     exit 1
 fi
-SDL_SO="${MKXP_SDL2_SO:-$BUILD/subprojects/SDL2-2.28.1/libSDL2_mkxp.so}"
-if [[ ! -f "$SDL_SO" && -f "$ROOT/build/sdl2-standalone/libSDL2_mkxp.so" ]]; then
-    SDL_SO="$ROOT/build/sdl2-standalone/libSDL2_mkxp.so"
+if [[ -n "${MKXP_SDL2_SO:-}" ]]; then
+    SDL_SO="$MKXP_SDL2_SO"
+else
+    SDL_SO="$BUILD/subprojects/SDL2-2.28.1/libSDL2_mkxp.so"
 fi
 if [[ ! -f "$SDL_SO" ]]; then
     echo "[collect] ERROR: missing libSDL2_mkxp.so (set MKXP_SDL2_SO)" >&2
     exit 1
 fi
-LIBCXX_SO="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+HOST_SYSTEM="$(uname -s)"
+HOST_ARCH="$(uname -m)"
+case "$HOST_SYSTEM" in
+    Linux*) HOST_TAG="linux-x86_64" ;;
+    Darwin*) HOST_TAG="darwin-x86_64" ;;
+    MINGW*|MSYS*|CYGWIN*) HOST_TAG="windows-x86_64" ;;
+    *) HOST_TAG="linux-x86_64" ;;
+esac
+LIBCXX_SO="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+if [[ ! -f "$LIBCXX_SO" ]]; then
+    echo "[collect] ERROR: missing libc++_shared.so under $NDK (host tag $HOST_TAG)" >&2
+    exit 1
+fi
 
 cp "$MKXP_SO" "$STAGE/libmkxp-z.so"
 cp "$SDL_SO" "$STAGE/libSDL2_mkxp.so"
+cp "$LIBCXX_SO" "$STAGE/libc++_shared.so"
 # Fail closed before writing any artifact into DEST.
 mkxp_verify_no_legacy_sdl2_file "$DEST/libs/arm64-v8a" || exit 1
 mkxp_verify_no_legacy_sdl2_file "$DEST/stripped/arm64-v8a" || exit 1
@@ -51,15 +67,18 @@ mkxp_verify_no_legacy_sdl2_file "$(dirname "$MKXP_SO")" || exit 1
 mkxp_verify_no_legacy_sdl2_file "$(dirname "$SDL_SO")" || exit 1
 mkxp_verify_sdl2_so "$READELF" "$NM" "$STAGE/libSDL2_mkxp.so" || exit 1
 mkxp_verify_mkxp_so "$READELF" "$NM" "$STAGE/libmkxp-z.so" || exit 1
-if [[ -f "$LIBCXX_SO" ]]; then
-    cp "$LIBCXX_SO" "$STAGE/libc++_shared.so"
-fi
+mkxp_verify_libcxx_so "$READELF" "$NM" "$STAGE/libc++_shared.so" || exit 1
 
 : > "$STAGE/summary.txt"
 for name in mkxp-z SDL2_mkxp; do
     src="$STAGE/lib${name}.so"
     cp "$src" "$STAGE/lib${name}.stripped.so"
     "$STRIP" --strip-unneeded "$STAGE/lib${name}.stripped.so"
+    if [ "$name" = "mkxp-z" ]; then
+        mkxp_verify_mkxp_so "$READELF" "$NM" "$STAGE/lib${name}.stripped.so" || exit 1
+    else
+        mkxp_verify_sdl2_so "$READELF" "$NM" "$STAGE/lib${name}.stripped.so" || exit 1
+    fi
     "$READELF" -h -lW -d -Ws "$src" > "$STAGE/readelf-${name}.txt"
     "$NM" -D --defined-only "$src" > "$STAGE/symbols-${name}.txt"
     {
@@ -73,33 +92,35 @@ for name in mkxp-z SDL2_mkxp; do
     } >> "$STAGE/summary.txt"
 done
 
-if [[ -f "$STAGE/libc++_shared.so" ]]; then
-    {
-        echo "== libc++_shared.so (NDK runtime) =="
-        echo "size=$(stat -c %s "$STAGE/libc++_shared.so")"
-    } >> "$STAGE/summary.txt"
-fi
+{
+    echo "== libc++_shared.so (NDK runtime) =="
+    echo "size=$(stat -c %s "$STAGE/libc++_shared.so")"
+    echo "sha256=$(sha256sum "$STAGE/libc++_shared.so" | awk '{print $1}')"
+    echo "soname=$("$READELF" -d "$STAGE/libc++_shared.so" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p')"
+} >> "$STAGE/summary.txt"
 
-(cd "$STAGE" && sha256sum libmkxp-z.so libSDL2_mkxp.so libmkxp-z.stripped.so libSDL2_mkxp.stripped.so libc++_shared.so 2>/dev/null || true) > "$STAGE/SHA256SUMS"
+(cd "$STAGE" && sha256sum libmkxp-z.so libSDL2_mkxp.so libmkxp-z.stripped.so libSDL2_mkxp.stripped.so libc++_shared.so) > "$STAGE/SHA256SUMS"
 
-# Never leave an old release identity alongside partially refreshed libraries.
-rm -f "$DEST/manifest.json"
-manifest_args=()
-cp "$STAGE/libmkxp-z.so" "$DEST/libs/arm64-v8a/libmkxp-z.so"
-cp "$STAGE/libSDL2_mkxp.so" "$DEST/libs/arm64-v8a/libSDL2_mkxp.so"
-cp "$STAGE/libmkxp-z.stripped.so" "$DEST/stripped/arm64-v8a/libmkxp-z.so"
-cp "$STAGE/libSDL2_mkxp.stripped.so" "$DEST/stripped/arm64-v8a/libSDL2_mkxp.so"
-if [[ -f "$STAGE/libc++_shared.so" ]]; then
-    cp "$STAGE/libc++_shared.so" "$DEST/libs/arm64-v8a/libc++_shared.so"
-    manifest_args+=(--with-libcxx)
-fi
-cp "$STAGE/summary.txt" "$DEST/evidence/summary.txt"
-cp "$STAGE/readelf-mkxp-z.txt" "$DEST/evidence/readelf-mkxp-z.txt"
-cp "$STAGE/readelf-SDL2_mkxp.txt" "$DEST/evidence/readelf-SDL2_mkxp.txt"
-cp "$STAGE/symbols-mkxp-z.txt" "$DEST/evidence/symbols-mkxp-z.txt"
-cp "$STAGE/symbols-SDL2_mkxp.txt" "$DEST/evidence/symbols-SDL2_mkxp.txt"
-cp "$STAGE/SHA256SUMS" "$DEST/SHA256SUMS"
-python3 "$ROOT/android/write-artifact-manifest.py" "$DEST" "${manifest_args[@]}"
+# Populate a fresh staging tree, generate manifest/SHA there, then swap into DEST
+# so an interrupted run never leaves mixed old/new libraries or stale manifest.
+manifest_args=(--with-libcxx)
+cp "$STAGE/libmkxp-z.so" "$OUT_STAGE/libs/arm64-v8a/libmkxp-z.so"
+cp "$STAGE/libSDL2_mkxp.so" "$OUT_STAGE/libs/arm64-v8a/libSDL2_mkxp.so"
+cp "$STAGE/libmkxp-z.stripped.so" "$OUT_STAGE/stripped/arm64-v8a/libmkxp-z.so"
+cp "$STAGE/libSDL2_mkxp.stripped.so" "$OUT_STAGE/stripped/arm64-v8a/libSDL2_mkxp.so"
+cp "$STAGE/libc++_shared.so" "$OUT_STAGE/libs/arm64-v8a/libc++_shared.so"
+cp "$STAGE/summary.txt" "$OUT_STAGE/evidence/summary.txt"
+cp "$STAGE/readelf-mkxp-z.txt" "$OUT_STAGE/evidence/readelf-mkxp-z.txt"
+cp "$STAGE/readelf-SDL2_mkxp.txt" "$OUT_STAGE/evidence/readelf-SDL2_mkxp.txt"
+cp "$STAGE/symbols-mkxp-z.txt" "$OUT_STAGE/evidence/symbols-mkxp-z.txt"
+cp "$STAGE/symbols-SDL2_mkxp.txt" "$OUT_STAGE/evidence/symbols-SDL2_mkxp.txt"
+cp "$STAGE/SHA256SUMS" "$OUT_STAGE/SHA256SUMS"
+python3 "$ROOT/android/write-artifact-manifest.py" "$OUT_STAGE" "${manifest_args[@]}"
+rm -rf "$DEST"
+mkdir -p "$(dirname "$DEST")"
+mv "$OUT_STAGE" "$DEST"
+OUT_STAGE=""
+trap 'rm -rf "$STAGE" ${OUT_STAGE:+"$OUT_STAGE"}' EXIT
 
 cat "$DEST/SHA256SUMS"
 echo "---"
