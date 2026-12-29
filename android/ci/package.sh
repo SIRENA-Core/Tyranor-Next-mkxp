@@ -58,7 +58,7 @@ git archive --format=tar --prefix=mkxp-z/ "$sha" > "$tmp/source.tar"
 printf '%s\n' "$sha" > "$tmp/SOURCE_COMMIT"
 tar --append --file="$tmp/source.tar" --exclude=.git --transform='s,^subprojects/,dependencies/,' \
     subprojects/packagecache subprojects/sdl2_image
-tar --append --file="$tmp/source.tar" --transform='s,^,mkxp-z/,' SOURCE_COMMIT
+tar --append --file="$tmp/source.tar" -C "$tmp" --transform='s,^,mkxp-z/,' SOURCE_COMMIT
 xz -T2 -3 -c "$tmp/source.tar" > "$out/mkxp-source.tar.xz"
 (
     cd "$out"
