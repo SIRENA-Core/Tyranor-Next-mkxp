@@ -771,8 +771,10 @@ public final class MkxpActivity extends SDLActivity {
         // queued before SDL_main returned are handled first (they may show the
         // startup failure panel or record diagnostics).
         if (MkxpHostPolicy.shouldDeferFinishToMainThread(
-                Looper.myLooper() == Looper.getMainLooper(), destroyed)
-                || ((nativeErrorPending || nativeExitPending) && !finishDeferred)) {
+                Looper.myLooper() == Looper.getMainLooper(), destroyed)) {
+            // Post exactly once: queued native error/exit callbacks are already
+            // ahead of this runnable on the main looper, and the posted finish()
+            // runs on the main thread so it is not deferred again.
             if (!finishDeferred) {
                 finishDeferred = true;
                 mainHandler.post(() -> {
