@@ -540,7 +540,7 @@ struct CacheEnumData {
    * Android FUSE storage for large games). */
   std::set<std::string> hiddenPrefixes;   /* lower-case whiteout / opaque paths */
   std::set<std::string> upperFiles;       /* lower-case upper-layer file paths */
-  std::set<std::string> visitedDirs;      /* mixed-case directory spellings */
+  std::set<std::string> visitedDirs;      /* directory spellings already recursed */
   bool skipPhysfs = false;
 
 #ifdef __APPLE__
@@ -644,17 +644,12 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
      * per-entry PHYSFS_stat / overlay lstat queries here: on Android FUSE
      * storage, doing them for every game file makes path cache creation take
      * minutes. Only RTP / archive / font-root entries need to be added. */
-    if (data.p->pathCache.contains(lowerCase))
-      return PHYSFS_ENUM_OK;
-    if (data.visitedDirs.count(mixedCase))
-      return PHYSFS_ENUM_OK;
-    if (hiddenByOverlayPrefixes(data, lowerCase))
-      return PHYSFS_ENUM_OK;
-
     if (data.p->fileLists.contains(lowerCase)) {
       /* Directory already present in the overlay tree: recurse once per
        * spelling to pick up RTP-only files that live under the same
        * directory. */
+      if (data.visitedDirs.count(mixedCase))
+        return PHYSFS_ENUM_OK;
       data.visitedDirs.insert(mixedCase);
       std::vector<std::string> &list = data.p->fileLists[lowerCase];
       data.fileLists.push(&list);
@@ -662,12 +657,18 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
       data.fileLists.pop();
       return PHYSFS_ENUM_OK;
     }
+    if (data.p->pathCache.contains(lowerCase))
+      return PHYSFS_ENUM_OK;
+    if (hiddenByOverlayPrefixes(data, lowerCase))
+      return PHYSFS_ENUM_OK;
 
     PHYSFS_Stat stat;
     if (!PHYSFS_stat(fullPath, &stat))
       return PHYSFS_ENUM_OK;
 
     if (stat.filetype == PHYSFS_FILETYPE_DIRECTORY) {
+      if (data.visitedDirs.count(mixedCase))
+        return PHYSFS_ENUM_OK;
       data.visitedDirs.insert(mixedCase);
       std::vector<std::string> &list = data.p->fileLists[lowerCase];
       data.fileLists.push(&list);
