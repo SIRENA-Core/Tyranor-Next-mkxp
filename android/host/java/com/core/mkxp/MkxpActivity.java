@@ -84,6 +84,7 @@ public final class MkxpActivity extends SDLActivity {
     private volatile boolean destroyed;
     private volatile boolean startupFailed;
     private boolean resumed;
+    private boolean windowFocused;
     private boolean diagnosticRecorded;
     private boolean engineCreated;
     private boolean engineStarted;
@@ -98,6 +99,7 @@ public final class MkxpActivity extends SDLActivity {
     private Runnable startupFailureListener;
     private long lastBackMs;
     private boolean tickerScheduled;
+    private boolean finishDeferred;
     private volatile boolean userRequestedExit;
     private boolean normalExit;
     private volatile boolean nativeErrorPending;
@@ -178,18 +180,45 @@ public final class MkxpActivity extends SDLActivity {
         }
     }
 
+    @Override protected void onLibraryLoadFailed(String errorMessage) {
+        // Unified startup failure panel (EngineStartupOverlay) is shown from
+        // onCreate after super.onCreate() returns with mBrokenLibraries set.
+        Log.w(TAG, "SDL library load failed: " + (errorMessage == null ? "unknown" : "reported"));
+    }
+
     @Override protected String[] getLibraries() {
         if (sdlLibraryPath != null && mainLibraryPath != null) {
-            return new String[] {sdlLibraryPath, mainLibraryPath};
+            return buildLibraryLoadOrder();
         }
         sdlLibraryPath = resolveLibrary(MkxpLaunchExtras.SDL_LIBRARY_NAME);
-        mainLibraryPath = resolveLibrary(MkxpLaunchExtras.LIBRARY_NAME);
+        String expectedSha = getIntent() == null ? null
+                : getIntent().getStringExtra(LaunchContract.MKXP_KERNEL_SHA256);
+        if (expectedSha != null && !expectedSha.isEmpty()) {
+            try {
+                mainLibraryPath = NativeRuntimePack.mkxpMainLibraryForKernel(this, expectedSha);
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "pinned mkxp kernel lookup failed");
+                mainLibraryPath = null;
+            }
+        } else {
+            mainLibraryPath = resolveLibrary(MkxpLaunchExtras.LIBRARY_NAME);
+        }
         if (sdlLibraryPath == null || mainLibraryPath == null) {
             libraryUnavailable = true;
             throw new UnsatisfiedLinkError("mkxp runtime libraries unavailable");
         }
+        return buildLibraryLoadOrder();
+    }
+
+    private String[] buildLibraryLoadOrder() {
         // Order matters: libSDL2_mkxp.so must be loaded before libmkxp-z.so
-        // so its SONAME satisfies the main library's DT_NEEDED.
+        // so its SONAME satisfies the main library's DT_NEEDED. libc++_shared.so
+        // is preloaded when present so a candidate kernel that dynamically links
+        // libc++ resolves against the bundled C++ runtime.
+        String cxx = resolveLibrary("libc++_shared.so");
+        if (cxx != null) {
+            return new String[] {cxx, sdlLibraryPath, mainLibraryPath};
+        }
         return new String[] {sdlLibraryPath, mainLibraryPath};
     }
 
@@ -219,9 +248,16 @@ public final class MkxpActivity extends SDLActivity {
     }
 
     @Override
+    public void setRequestedOrientation(int requestedOrientation) {
+        // SDL 在窗口/尺寸变化时会请求方向；与其他内置播放器一致，统一收敛为 sensorLandscape，
+        // 不让引擎把窗口切到竖屏或在运行期锁定单一方向。
+        EnginePlayerOrientation.applyWithSuper(this, super::setRequestedOrientation);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         EngineHostDiagnostic.bind(this);
-        EnginePlayerOrientation.lockOnCreate(this, savedInstanceState);
+        EnginePlayerOrientation.followSensorOnCreate(this);
         sessionId = UUID.randomUUID().toString();
         gate.begin(sessionId);
         super.onCreate(savedInstanceState);
@@ -387,9 +423,10 @@ public final class MkxpActivity extends SDLActivity {
         final String gameId = valueOrDefault(intent.getStringExtra(LaunchContract.ROOT_URI),
                 spec.gameRoot);
         // mkxp-z has no native touch-to-key mapping (RGSS Input only reads keys and
-        // controller buttons), so the editable virtual pad is on by default for it.
-        remap = InputRemapController.Companion.install(this, inputLayer, gameId,
-                EngineThemeColors.fromIntent(intent), inputSink, true);
+        // controller buttons), so the editable virtual pad is on by default for it;
+        // touch coordinates still belong to SDLSurface for mouse/menu interactions.
+        remap = InputRemapController.Companion.installNative(this, inputLayer, gameId,
+                EngineThemeColors.fromIntent(intent), inputSink, true, this::forwardPassThroughPointer);
         maybeAttachSurface();
         maybeStartEngine();
     }
@@ -422,7 +459,10 @@ public final class MkxpActivity extends SDLActivity {
             inputSink.setViewportSize(surfaceState.width(), surfaceState.height());
         }
         Log.i(TAG, "SDL surfaceCreated ready=" + ready + " gen=" + generation);
-        if (ready) maybeAttachSurface();
+        if (ready) {
+            maybeAttachSurface();
+            if (engineCreated && resumed) maybeStartEngine();
+        }
     }
 
     private void onSdlSurfaceChanged(SurfaceHolder holder, int width, int height) {
@@ -447,8 +487,12 @@ public final class MkxpActivity extends SDLActivity {
             NativeMkxp.nativeDetachSurface(generation);
         }
         if (generation > 0L) gate.detachSurface(generation);
-        if (engineStarted && !destroyed) {
-            gate.pause();
+        if (engineStarted && !destroyed) pauseEngineIfRunning();
+    }
+
+    /** Pauses the native session once per RUNNING -> PAUSED transition. */
+    private void pauseEngineIfRunning() {
+        if (gate.state() == MkxpSessionGate.State.RUNNING && gate.pause()) {
             NativeMkxp.nativePause();
         }
     }
@@ -530,6 +574,19 @@ public final class MkxpActivity extends SDLActivity {
         }, 50L);
     }
 
+    /** Idempotent resume of a paused running engine once resumed, focused and attached. */
+    private void maybeResumeEngine() {
+        if (!engineCreated || startupFailed || destroyed || !resumed || !engineStarted) return;
+        if (!windowFocused) return;
+        maybeAttachSurface();
+        if (startupFailed || !isEngineSurfaceAttached()) return;
+        if (gate.state() == MkxpSessionGate.State.PAUSED) {
+            gate.resume();
+            NativeMkxp.nativeResume();
+        }
+        scheduleTicker();
+    }
+
     private void maybeStartEngine() {
         if (!engineCreated || startupFailed || destroyed
                 || isFinishing() || isDestroyed()) return;
@@ -539,11 +596,7 @@ public final class MkxpActivity extends SDLActivity {
         if (startupFailed) return;
         if (!isEngineSurfaceAttached()) return;
         if (engineStarted) {
-            if (gate.state() == MkxpSessionGate.State.PAUSED) {
-                gate.resume();
-                NativeMkxp.nativeResume();
-            }
-            scheduleTicker();
+            maybeResumeEngine();
             return;
         }
         if (MkxpHostPolicy.shouldIgnoreNativeReject(
@@ -559,7 +612,7 @@ public final class MkxpActivity extends SDLActivity {
         engineStarted = true;
         if (gate.state() == MkxpSessionGate.State.PREPARED) gate.markStarted();
         gate.setForeground(resumed, nowNanos());
-        gate.setFocused(hasWindowFocus(), nowNanos());
+        gate.setFocused(windowFocused, nowNanos());
         Log.i(TAG, "engine start requested gen=" + surfaceState.activeGeneration());
         scheduleTicker();
     }
@@ -714,7 +767,22 @@ public final class MkxpActivity extends SDLActivity {
     @Override
     public void finish() {
         // SDLActivity's SDLMain thread calls finish() as soon as SDL_main
-        // returns. Keep a startup failure panel visible until the user leaves.
+        // returns. Defer it to the main thread so native error/exit callbacks
+        // queued before SDL_main returned are handled first (they may show the
+        // startup failure panel or record diagnostics).
+        if (MkxpHostPolicy.shouldDeferFinishToMainThread(
+                Looper.myLooper() == Looper.getMainLooper(), destroyed)
+                || ((nativeErrorPending || nativeExitPending) && !finishDeferred)) {
+            if (!finishDeferred) {
+                finishDeferred = true;
+                mainHandler.post(() -> {
+                    finishDeferred = false;
+                    finish();
+                });
+            }
+            return;
+        }
+        // Keep a startup failure panel visible until the user leaves.
         if (MkxpHostPolicy.shouldKeepFailurePanel(startupFailed, loadingOverlay != null,
                 userRequestedExit, isFinishing())) {
             Log.i(TAG, "keeping startup failure panel visible");
@@ -766,21 +834,15 @@ public final class MkxpActivity extends SDLActivity {
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
+        windowFocused = hasFocus;
         gate.setFocused(hasFocus, nowNanos());
         if (hasFocus) immersive();
         consumeStartupTimeout();
         if (!startupFailed && engineStarted) {
             if (hasFocus && resumed) {
-                maybeAttachSurface();
-                if (!startupFailed && isEngineSurfaceAttached()
-                        && gate.state() == MkxpSessionGate.State.PAUSED) {
-                    gate.resume();
-                    NativeMkxp.nativeResume();
-                }
-                scheduleTicker();
+                maybeResumeEngine();
             } else if (!hasFocus) {
-                gate.pause();
-                NativeMkxp.nativePause();
+                pauseEngineIfRunning();
             }
         } else if (hasFocus && resumed && engineCreated && !engineStarted) {
             maybeStartEngine();
@@ -795,42 +857,45 @@ public final class MkxpActivity extends SDLActivity {
                 intent.getStringExtra(LaunchContract.GAME_PATH));
         final String current = valueOrDefault(getIntent().getStringExtra(LaunchContract.PATH),
                 getIntent().getStringExtra(LaunchContract.GAME_PATH));
-        final boolean rejected = requested != null && !requested.equals(current);
+        final boolean rejected = requested != null
+                && !MkxpHostPolicy.sameGamePath(requested, current);
         EngineHostDiagnostic.recordAdmission(intent, rejected);
         if (rejected) {
             Toast.makeText(this, EngineUiText.get(this, R.string.engine_another_game_running),
                     Toast.LENGTH_SHORT).show();
+        } else {
+            // Same game already running: keep the current session, its playtime segment
+            // and its diagnostic launch id; settings changes take effect on the next
+            // launch after exiting. Forward the original identity before replacing the
+            // Intent so onResume/onDestroy do not attribute this session to the new one.
+            final Intent active = getIntent();
+            if (active != null) {
+                LaunchContract.INSTANCE.forwardPlaytimeSession(active, intent);
+                LaunchContract.forwardDiagnostics(active, intent);
+            }
+            setIntent(intent);
         }
     }
 
     @Override
-    protected void onSaveInstanceState(Bundle outState) {
-        super.onSaveInstanceState(outState);
-        EnginePlayerOrientation.saveState(this, outState);
-    }
-
-    @Override
     protected void onResume() {
+        // Let SDLActivity resume the SDL backend first (it resumes the native
+        // thread only after the surface and focus are ready); the host then
+        // attaches/start/resumes the managed session on top of that state.
+        super.onResume();
         resumed = true;
         gate.setForeground(true, nowNanos());
-        gate.setFocused(hasWindowFocus(), nowNanos());
+        gate.setFocused(windowFocused, nowNanos());
         consumeStartupTimeout();
         if (!startupFailed && engineCreated) {
             if (!engineStarted) {
                 maybeStartEngine();
             } else {
-                maybeAttachSurface();
-                if (!startupFailed && isEngineSurfaceAttached()
-                        && gate.state() == MkxpSessionGate.State.PAUSED) {
-                    gate.resume();
-                    NativeMkxp.nativeResume();
-                }
-                if (remap != null) remap.onResume();
+                maybeResumeEngine();
                 scheduleTicker();
             }
+            if (remap != null) remap.onResume();
         }
-        super.onResume();
-        EnginePlayerOrientation.applyLocked(this);
         immersive();
     }
 
@@ -840,11 +905,9 @@ public final class MkxpActivity extends SDLActivity {
         gate.setForeground(false, nowNanos());
         consumeStartupTimeout();
         stopTicker();
-        if (engineStarted) {
-            gate.pause();
-            NativeMkxp.nativePause();
-        }
+        if (engineStarted) pauseEngineIfRunning();
         if (inputSink != null) inputSink.releaseAll();
+        passThroughPointers.clear();
         if (remap != null) remap.onPause();
         super.onPause();
     }
@@ -877,6 +940,11 @@ public final class MkxpActivity extends SDLActivity {
             diagnosticFor(shutdownDiagnostic).record(this);
         }
         if (!joined) {
+            // SDLActivity.onDestroy() joins the live SDLMain thread, which is
+            // stuck inside the native loop (engine_entry keeps it alive on a
+            // timeout). Calling super here would block the main thread forever,
+            // so terminate the isolated :mkxp process instead; the OS reclaims
+            // the Activity and process resources.
             Log.w(TAG, "engine still alive after destroy timeout; terminating process");
             android.os.Process.killProcess(android.os.Process.myPid());
             return;
@@ -897,6 +965,89 @@ public final class MkxpActivity extends SDLActivity {
         }
     }
 
+    /**
+     * Converts a root-view pointer coordinate into the logical surface pixel space
+     * used by nativeSendMouseMove. The SDLSurface may be offset (insets/cutout) or
+     * scaled differently from the host root view in multi-window/split-screen.
+     */
+    private final java.util.HashSet<Integer> passThroughPointers = new java.util.HashSet<>();
+
+    /**
+     * Fallback for the full-screen VirtualPadView multi-touch limitation: when a
+     * pointer does not hit any pad element while another pointer already owns the
+     * pad view, the host injects it as an SDL finger event (normalized 0..1) so
+     * the game still receives the second touch.
+     */
+    private boolean forwardPassThroughPointer(int pointerId, float x, float y) {
+        if (engineStarted && !startupFailed && inputSink != null && surfaceState.isSurfaceReady()) {
+            final int width = surfaceState.width();
+            final int height = surfaceState.height();
+            if (width > 0 && height > 0) {
+                final float[] mapped = mapToSurface(x, y);
+                passThroughPointers.add(pointerId);
+                return inputSink.sendTouch(0, clamp01(mapped[0] / width), clamp01(mapped[1] / height));
+            }
+        }
+        return false;
+    }
+
+    private static float clamp01(float value) {
+        return value < 0f ? 0f : (value > 1f ? 1f : value);
+    }
+
+    private float[] mapToSurface(float viewX, float viewY) {
+        float x = viewX;
+        float y = viewY;
+        if (mSurface != null && inputLayer != null) {
+            final int[] surfaceLoc = new int[2];
+            final int[] layerLoc = new int[2];
+            mSurface.getLocationInWindow(surfaceLoc);
+            inputLayer.getLocationInWindow(layerLoc);
+            final float offsetX = surfaceLoc[0] - layerLoc[0];
+            final float offsetY = surfaceLoc[1] - layerLoc[1];
+            final int viewWidth = mSurface.getWidth();
+            final int viewHeight = mSurface.getHeight();
+            final int surfaceWidth = surfaceState.width();
+            final int surfaceHeight = surfaceState.height();
+            x = x - offsetX;
+            y = y - offsetY;
+            if (viewWidth > 0 && surfaceWidth > 0 && viewWidth != surfaceWidth) {
+                x = x * surfaceWidth / viewWidth;
+            }
+            if (viewHeight > 0 && surfaceHeight > 0 && viewHeight != surfaceHeight) {
+                y = y * surfaceHeight / viewHeight;
+            }
+        }
+        return new float[] {x, y};
+    }
+
+    private void updatePassThroughPointer(MotionEvent event, int action, int pointerIndex) {
+        if (passThroughPointers.isEmpty()) return;
+        final int pointerId = event.getPointerId(pointerIndex);
+        if (!passThroughPointers.contains(pointerId)) return;
+        final int width = surfaceState.width();
+        final int height = surfaceState.height();
+        if (width <= 0 || height <= 0) return;
+        final float[] mapped = mapToSurface(event.getX(pointerIndex), event.getY(pointerIndex));
+        final float nx = clamp01(mapped[0] / width);
+        final float ny = clamp01(mapped[1] / height);
+        if (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) {
+            inputSink.sendTouch(2, nx, ny);
+            passThroughPointers.remove(pointerId);
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            for (Integer id : passThroughPointers) inputSink.sendTouch(2, nx, ny);
+            passThroughPointers.clear();
+        } else {
+            inputSink.sendTouch(1, nx, ny);
+        }
+    }
+
+    private void updateInputPointer(float viewX, float viewY) {
+        if (inputSink == null) return;
+        final float[] mapped = mapToSurface(viewX, viewY);
+        inputSink.updatePointer(mapped[0], mapped[1]);
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         // Observe physical touches and virtual-control touches on inputLayer so
@@ -904,11 +1055,19 @@ public final class MkxpActivity extends SDLActivity {
         // physical mouse hover event.
         if (inputSink != null && event != null) {
             final int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_MOVE) {
+                for (int index = 0; index < event.getPointerCount(); index++) {
+                    updatePassThroughPointer(event, action, index);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+                    || action == MotionEvent.ACTION_CANCEL) {
+                updatePassThroughPointer(event, action, event.getActionIndex());
+            }
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE
                     || action == MotionEvent.ACTION_UP
                     || action == MotionEvent.ACTION_POINTER_DOWN
                     || action == MotionEvent.ACTION_POINTER_UP) {
-                inputSink.updatePointer(event.getX(), event.getY());
+                updateInputPointer(event.getX(), event.getY());
             }
         }
         return super.dispatchTouchEvent(event);
@@ -937,7 +1096,7 @@ public final class MkxpActivity extends SDLActivity {
                 == android.view.InputDevice.SOURCE_MOUSE
                 && (event.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE
                 || event.getActionMasked() == MotionEvent.ACTION_MOVE)) {
-            inputSink.updatePointer(event.getX(), event.getY());
+            updateInputPointer(event.getX(), event.getY());
         }
         return super.dispatchGenericMotionEvent(event);
     }

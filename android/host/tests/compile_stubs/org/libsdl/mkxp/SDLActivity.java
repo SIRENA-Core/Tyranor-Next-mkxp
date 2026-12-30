@@ -19,6 +19,7 @@ public class SDLActivity extends Activity {
     protected SDLSurface createSDLSurface(Context context) { return new SDLSurface(context); }
     protected String getMainSharedObject() { return ""; }
     protected String getMainFunction() { return "SDL_main"; }
+    protected void onLibraryLoadFailed(String errorMessage) {}
     protected void onCreate(Bundle savedInstanceState) {}
     protected void onResume() {}
     protected void onPause() {}

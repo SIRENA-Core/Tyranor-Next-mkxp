@@ -574,6 +574,12 @@ public final class MkxpHostLogicTest {
                 "user can leave failure panel");
         check(!MkxpHostPolicy.shouldKeepFailurePanel(true, false, false, false),
                 "no overlay no keep panel");
+        check(MkxpHostPolicy.shouldDeferFinishToMainThread(false, false),
+                "background finish deferred to main thread");
+        check(!MkxpHostPolicy.shouldDeferFinishToMainThread(true, false),
+                "main thread finish immediate");
+        check(!MkxpHostPolicy.shouldDeferFinishToMainThread(false, true),
+                "destroyed host never defers finish");
         check(MkxpHostPolicy.terminationFor(true, true, true)
                 == MkxpHostPolicy.Termination.STARTUP_FAILED, "termination startup failed");
         check(MkxpHostPolicy.terminationFor(false, true, false)

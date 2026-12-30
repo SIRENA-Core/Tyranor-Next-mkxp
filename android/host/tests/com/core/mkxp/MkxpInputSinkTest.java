@@ -64,7 +64,9 @@ public final class MkxpInputSinkTest {
         check(MkxpInputSink.scancodeOf(KeyEvent.KEYCODE_F1) == 58, "F1");
         check(MkxpInputSink.scancodeOf(KeyEvent.KEYCODE_NUMPAD_1) == 89, "KP1");
         check(MkxpInputSink.scancodeOf(KeyEvent.KEYCODE_NUMPAD_ENTER) == 88, "KPEnter");
-        check(MkxpInputSink.scancodeOf(KeyEvent.KEYCODE_AT) == 31, "At maps to 2 scancode");
+        // KEYCODE_AT is Shift+2 on a physical keyboard; without a Shift modifier it
+        // must not reach the game as a plain '2' scancode.
+        check(MkxpInputSink.scancodeOf(KeyEvent.KEYCODE_AT) == -1, "At stays unmapped");
         check(MkxpInputSink.scancodeOf(KeyEvent.KEYCODE_NUMPAD_COMMA) == 133,
                 "Numpad comma maps to KP_COMMA");
         check(MkxpInputSink.scancodeOf(KeyEvent.KEYCODE_BACK) == -1, "Back unmapped");
