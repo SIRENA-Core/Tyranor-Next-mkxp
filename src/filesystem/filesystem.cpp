@@ -533,12 +533,39 @@ struct CacheEnumData {
   tyoverlay::Overlay *overlay;
   std::stack<std::vector<std::string> *> fileLists;
 
+  /* Overlay-mode bookkeeping. The merged overlay tree (upper + lower) is
+   * already inserted by overlayCacheDir(); these let cacheEnumCB skip
+   * PhysFS entries that are already cached or hidden without per-entry
+   * PHYSFS_stat / overlay lstat queries (which are prohibitively slow on
+   * Android FUSE storage for large games). */
+  std::set<std::string> hiddenPrefixes;   /* lower-case whiteout / opaque paths */
+  std::set<std::string> upperFiles;       /* lower-case upper-layer file paths */
+  std::set<std::string> visitedDirs;      /* mixed-case directory spellings */
+  bool skipPhysfs = false;
+
 #ifdef __APPLE__
   iconv_t nfd2nfc;
   char buf[512];
 #endif
 
-  CacheEnumData(FileSystemPrivate *p) : p(p), overlay(p->overlay) {
+  CacheEnumData(FileSystemPrivate *p, const std::set<std::string> &upperFileKeys)
+      : p(p), overlay(p->overlay), upperFiles(upperFileKeys) {
+    if (overlay) {
+      try {
+        std::vector<std::string> whiteouts = overlay->whiteouts();
+        for (size_t i = 0; i < whiteouts.size(); ++i)
+          hiddenPrefixes.insert(strLower(whiteouts[i]));
+        std::vector<std::string> opaque = overlay->opaqueDirectories();
+        for (size_t i = 0; i < opaque.size(); ++i)
+          hiddenPrefixes.insert(strLower(opaque[i]));
+      } catch (const tyoverlay::OverlayError &) {
+        /* Cannot safely classify PhysFS entries without overlay metadata;
+         * keep the merged overlay tree and skip the fallback enumeration. */
+        hiddenPrefixes.clear();
+        upperFiles.clear();
+        skipPhysfs = true;
+      }
+    }
 #ifdef __APPLE__
     nfd2nfc = iconv_open("utf-8", "utf-8-mac");
 #endif
@@ -571,6 +598,26 @@ struct CacheEnumData {
   }
 };
 
+static bool hiddenByOverlayPrefixes(const CacheEnumData &data, const std::string &lowerPath) {
+  if (data.hiddenPrefixes.empty() && data.upperFiles.empty())
+    return false;
+  size_t start = 0;
+  while (true) {
+    size_t slash = lowerPath.find('/', start);
+    std::string prefix = (slash == std::string::npos)
+                             ? lowerPath
+                             : lowerPath.substr(0, slash);
+    if (data.hiddenPrefixes.count(prefix))
+      return true;
+    /* An upper non-directory ancestor shadows the whole subtree. */
+    if (data.upperFiles.count(prefix))
+      return true;
+    if (slash == std::string::npos)
+      return false;
+    start = slash + 1;
+  }
+}
+
 static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
                                                   const char *fname) {
   if (shState && shState->rtData().rqTerm)
@@ -591,6 +638,51 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
   std::string lowerCase = mixedCase;
   strTolower(lowerCase);
 
+  if (data.overlay) {
+    /* With the Tyranor overlay active, the merged overlay tree (upper + lower)
+     * has already been inserted into the cache by overlayCacheDir(). Avoid
+     * per-entry PHYSFS_stat / overlay lstat queries here: on Android FUSE
+     * storage, doing them for every game file makes path cache creation take
+     * minutes. Only RTP / archive / font-root entries need to be added. */
+    if (data.p->pathCache.contains(lowerCase))
+      return PHYSFS_ENUM_OK;
+    if (data.visitedDirs.count(mixedCase))
+      return PHYSFS_ENUM_OK;
+    if (hiddenByOverlayPrefixes(data, lowerCase))
+      return PHYSFS_ENUM_OK;
+
+    if (data.p->fileLists.contains(lowerCase)) {
+      /* Directory already present in the overlay tree: recurse once per
+       * spelling to pick up RTP-only files that live under the same
+       * directory. */
+      data.visitedDirs.insert(mixedCase);
+      std::vector<std::string> &list = data.p->fileLists[lowerCase];
+      data.fileLists.push(&list);
+      PHYSFS_enumerate(fullPath, cacheEnumCB, d);
+      data.fileLists.pop();
+      return PHYSFS_ENUM_OK;
+    }
+
+    PHYSFS_Stat stat;
+    if (!PHYSFS_stat(fullPath, &stat))
+      return PHYSFS_ENUM_OK;
+
+    if (stat.filetype == PHYSFS_FILETYPE_DIRECTORY) {
+      data.visitedDirs.insert(mixedCase);
+      std::vector<std::string> &list = data.p->fileLists[lowerCase];
+      data.fileLists.push(&list);
+      PHYSFS_enumerate(fullPath, cacheEnumCB, d);
+      data.fileLists.pop();
+    } else {
+      std::vector<std::string> &list = *data.fileLists.top();
+      std::string lowerFilename(fname);
+      strTolower(lowerFilename);
+      list.push_back(lowerFilename);
+      data.p->pathCache.insert(lowerCase, mixedCase);
+    }
+    return PHYSFS_ENUM_OK;
+  }
+
   PHYSFS_Stat stat;
   PHYSFS_stat(fullPath, &stat);
 
@@ -603,20 +695,6 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
     PHYSFS_enumerate(fullPath, cacheEnumCB, d);
     data.fileLists.pop();
   } else {
-    /* With the Tyranor overlay active, the merged overlay tree has already
-     * been inserted into the cache; skip files that are visible in or hidden
-     * by the overlay (only RTP / archive entries are added here). */
-    if (data.overlay) {
-      try {
-        if (data.overlay->exists(fullPath))
-          return PHYSFS_ENUM_OK;
-        if (data.overlay->isHidden(fullPath))
-          return PHYSFS_ENUM_OK;
-      } catch (const tyoverlay::OverlayError &) {
-        return PHYSFS_ENUM_OK;
-      }
-    }
-
     /* Get the file list for the directory we're currently
      * traversing and append this filename to it */
     std::vector<std::string> &list = *data.fileLists.top();
@@ -633,7 +711,7 @@ static PHYSFS_EnumerateCallbackResult cacheEnumCB(void *d, const char *origdir,
 }
 
 static void overlayCacheDir(tyoverlay::Overlay *overlay, const std::string &dirRel,
-                            FileSystemPrivate *p) {
+                            FileSystemPrivate *p, std::set<std::string> &upperFileKeys) {
   std::vector<tyoverlay::DirEntry> entries;
   try {
     entries = overlay->listDirectory(dirRel);
@@ -646,10 +724,13 @@ static void overlayCacheDir(tyoverlay::Overlay *overlay, const std::string &dirR
     const tyoverlay::DirEntry &e = entries[i];
     std::string childRel = dirRel.empty() ? e.name : (dirRel + "/" + e.name);
     if (e.isDirectory) {
-      overlayCacheDir(overlay, childRel, p);
+      overlayCacheDir(overlay, childRel, p, upperFileKeys);
     } else {
+      std::string lowerKey = strLower(childRel);
       list.push_back(strLower(e.name));
-      p->pathCache.insert(strLower(childRel), childRel);
+      p->pathCache.insert(lowerKey, childRel);
+      if (e.fromUpper)
+        upperFileKeys.insert(lowerKey);
     }
   }
 }
@@ -657,12 +738,15 @@ static void overlayCacheDir(tyoverlay::Overlay *overlay, const std::string &dirR
 void FileSystem::createPathCache() {
   Debug() << "Loading path cache...";
 
+  std::set<std::string> upperFileKeys;
   if (p->overlay)
-    overlayCacheDir(p->overlay, std::string(), p);
+    overlayCacheDir(p->overlay, std::string(), p, upperFileKeys);
 
-  CacheEnumData data(p);
-  data.fileLists.push(&p->fileLists[""]);
-  PHYSFS_enumerate("", cacheEnumCB, &data);
+  CacheEnumData data(p, upperFileKeys);
+  if (!data.skipPhysfs) {
+    data.fileLists.push(&p->fileLists[""]);
+    PHYSFS_enumerate("", cacheEnumCB, &data);
+  }
 
   p->havePathCache = true;
 

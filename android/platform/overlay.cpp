@@ -452,7 +452,13 @@ void writeAtomicFileFsyncAbs(const std::string &path, const std::string &data, m
     fsyncDir(parentRel(path));
 }
 
-bool listRawNames(const std::string &dirAbs, std::vector<std::string> &out, bool *exists = NULL) {
+struct RawEntry {
+    std::string name;
+    unsigned char dtype;
+};
+
+bool listRawEntries(const std::string &dirAbs, std::vector<RawEntry> &out,
+                    bool *exists = NULL) {
     out.clear();
     if (exists)
         *exists = false;
@@ -478,10 +484,29 @@ bool listRawNames(const std::string &dirAbs, std::vector<std::string> &out, bool
         const char *name = ent->d_name;
         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
             continue;
-        out.push_back(std::string(name));
+        RawEntry e;
+        e.name = name;
+#ifdef DT_UNKNOWN
+        e.dtype = ent->d_type;
+#else
+        e.dtype = 0;
+#endif
+        out.push_back(e);
     }
     ::closedir(d);
-    std::sort(out.begin(), out.end());
+    std::sort(out.begin(), out.end(),
+              [](const RawEntry &a, const RawEntry &b) { return a.name < b.name; });
+    return true;
+}
+
+bool listRawNames(const std::string &dirAbs, std::vector<std::string> &out, bool *exists = NULL) {
+    std::vector<RawEntry> entries;
+    if (!listRawEntries(dirAbs, entries, exists))
+        return false;
+    out.clear();
+    out.reserve(entries.size());
+    for (size_t i = 0; i < entries.size(); ++i)
+        out.push_back(entries[i].name);
     return true;
 }
 
@@ -2183,6 +2208,31 @@ struct Overlay::Impl {
 
     // ---- read / query ----------------------------------------------------
 
+    /* Uses readdir's d_type when the filesystem provides it (FUSE storage on
+     * Android does), falling back to lstat only for DT_UNKNOWN entries. This
+     * avoids one stat syscall per directory entry during path cache creation. */
+    static bool entryIsVisible(const RawEntry &entry, const std::string &childAbs,
+                               bool &isDir) {
+        isDir = false;
+#if defined(DT_UNKNOWN) && defined(DT_DIR) && defined(DT_REG) && defined(DT_LNK)
+        if (entry.dtype == DT_DIR) {
+            isDir = true;
+            return true;
+        }
+        if (entry.dtype == DT_REG)
+            return true;
+        if (entry.dtype == DT_LNK)
+            return false;
+#endif
+        struct stat st;
+        if (lstatPath(childAbs, st) != 0)
+            return false;
+        if (S_ISLNK(st.st_mode))
+            return false;
+        isDir = S_ISDIR(st.st_mode);
+        return true;
+    }
+
     std::vector<DirEntry> listDirLocked(const std::string &rel, const Resolved &r) {
         std::vector<DirEntry> out;
         std::map<std::string, DirEntry> merged;
@@ -2209,46 +2259,42 @@ struct Overlay::Impl {
             }
         }
         if (haveUpper) {
-            std::vector<std::string> names;
+            std::vector<RawEntry> names;
             bool exists = false;
-            listRawNames(upperPath(upperDirRel), names, &exists);
+            listRawEntries(upperPath(upperDirRel), names, &exists);
             if (exists) {
                 for (size_t i = 0; i < names.size(); ++i) {
-                    std::string childAbs = upperPath(joinPath(upperDirRel, names[i]));
-                    struct stat st;
-                    if (lstatPath(childAbs, st) != 0)
-                        continue;
-                    if (S_ISLNK(st.st_mode))
+                    std::string childAbs = upperPath(joinPath(upperDirRel, names[i].name));
+                    bool isDir = false;
+                    if (!entryIsVisible(names[i], childAbs, isDir))
                         continue;
                     DirEntry e;
-                    e.name = names[i];
-                    e.isDirectory = S_ISDIR(st.st_mode);
+                    e.name = names[i].name;
+                    e.isDirectory = isDir;
                     e.fromUpper = true;
-                    merged[lowerAscii(names[i])] = e;
+                    merged[lowerAscii(names[i].name)] = e;
                 }
             }
         }
         if (haveLower) {
-            std::vector<std::string> names;
+            std::vector<RawEntry> names;
             bool exists = false;
-            listRawNames(lowerPath(lowerDirRel), names, &exists);
+            listRawEntries(lowerPath(lowerDirRel), names, &exists);
             if (exists) {
                 for (size_t i = 0; i < names.size(); ++i) {
-                    std::string key = lowerAscii(names[i]);
+                    std::string key = lowerAscii(names[i].name);
                     if (merged.count(key))
                         continue;
-                    std::string childRel = joinPath(lowerDirRel, names[i]);
+                    std::string childRel = joinPath(lowerDirRel, names[i].name);
                     if (state.whiteouts.count(childRel))
                         continue;
                     std::string childAbs = lowerPath(childRel);
-                    struct stat st;
-                    if (lstatPath(childAbs, st) != 0)
-                        continue;
-                    if (S_ISLNK(st.st_mode))
+                    bool isDir = false;
+                    if (!entryIsVisible(names[i], childAbs, isDir))
                         continue;
                     DirEntry e;
-                    e.name = names[i];
-                    e.isDirectory = S_ISDIR(st.st_mode);
+                    e.name = names[i].name;
+                    e.isDirectory = isDir;
                     e.fromUpper = false;
                     merged[key] = e;
                 }
