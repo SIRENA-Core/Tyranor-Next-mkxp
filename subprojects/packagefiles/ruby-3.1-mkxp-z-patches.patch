@@ -119,6 +119,17 @@ diff --git a/vm_insnhelper.c b/vm_insnhelper.c
 index e01d39de77a..7f4b07d418e 100644
 --- a/vm_insnhelper.c
 +++ b/vm_insnhelper.c
+@@ -1054,7 +1054,9 @@
+ 	cref = CREF_NEXT(cref);
+     }
+     if (top_level_raise && !CREF_NEXT(cref)) {
+-        rb_raise(rb_eRuntimeError, "class variable access from toplevel");
++        /* mkxp-z: restore Ruby 2.7 behavior so RGSS games using top-level
++         * class variables (e.g. Zeus81 Fullscreen++) keep working. */
++        rb_warn("class variable access from toplevel");
+     }
+ 
+     klass = vm_get_iclass(cfp, CREF_CLASS(cref));
 @@ -3722,9 +3722,13 @@ vm_call_method(rb_execution_context_t *ec, rb_control_frame_t *cfp, struct rb_ca
      if (vm_cc_cme(cc) != NULL) {
  	switch (METHOD_ENTRY_VISI(vm_cc_cme(cc))) {
@@ -152,17 +163,6 @@ index e01d39de77a..7f4b07d418e 100644
  	    rb_raise(rb_eTypeError,
  		     "superclass mismatch for class %"PRIsVALUE"",
  		     rb_id2str(id));
-@@ -1054,7 +1054,9 @@
- 	cref = CREF_NEXT(cref);
-     }
-     if (top_level_raise && !CREF_NEXT(cref)) {
--        rb_raise(rb_eRuntimeError, "class variable access from toplevel");
-+        /* mkxp-z: restore Ruby 2.7 behavior so RGSS games using top-level
-+         * class variables (e.g. Zeus81 Fullscreen++) keep working. */
-+        rb_warn("class variable access from toplevel");
-     }
- 
-     klass = vm_get_iclass(cfp, CREF_CLASS(cref));
 diff --git a/variable.c b/variable.c
 --- a/variable.c
 +++ b/variable.c
