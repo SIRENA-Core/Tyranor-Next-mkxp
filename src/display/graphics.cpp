@@ -1550,10 +1550,24 @@ void Graphics::resizeScreen(int width, int height) {
     
     glState.scissorBox.set(IntRect(0, 0, p->scRes.x, p->scRes.y));
     
+#ifndef __ANDROID__
     shState->eThread().requestWindowResize(width, height);
+#else
+    /* Recompute scSize/scOffset so the new logical resolution stays centered. */
+    p->recalculateScreenSize(p->threadData->config.fixedAspectRatio);
+    p->updateScreenResoRatio(p->threadData);
+    glState.viewport.refresh();
+#endif
 }
 
 void Graphics::resizeWindow(int width, int height, bool center) {
+#ifdef __ANDROID__
+    /* The Android EGL surface always fills the display; ignore game requests
+     * to change the window size so the logical frame stays centered. */
+    p->checkResize();
+    (void)width; (void)height; (void)center;
+    return;
+#else
     p->threadData->rqWindowAdjust.wait();
     p->checkResize();
     
@@ -1565,6 +1579,7 @@ void Graphics::resizeWindow(int width, int height, bool center) {
     
     if (center)
         this->center();
+#endif
 }
 
 bool Graphics::updateMovieInput(Movie *movie) {
@@ -1753,11 +1768,17 @@ void Graphics::setScale(double factor) {
     
     if (factor == getScale())
         return;
-    
+#ifdef __ANDROID__
+    /* No windowed-mode scaling on Android: the surface is always fullscreen
+     * and the composer already fits/centers the logical resolution. */
+    (void)factor;
+    return;
+#else
     int widthpx = p->scRes.x * factor;
     int heightpx = p->scRes.y * factor;
     
     shState->eThread().requestWindowResize(widthpx, heightpx);
+#endif
 }
 
 bool Graphics::getFrameskip() const { return p->useFrameSkip; }
