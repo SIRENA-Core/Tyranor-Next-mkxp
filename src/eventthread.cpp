@@ -533,7 +533,13 @@ void EventThread::process(RGSSThreadData &rtData)
                         break;
                         
                     case REQUEST_WINRESIZE :
+#ifndef __ANDROID__
                         SDL_SetWindowSize(win, event.window.data1, event.window.data2);
+#else
+                        /* Android: never shrink the fullscreen SDL window to a
+                         * logical resolution; ignore stale resize requests. */
+                        (void)win;
+#endif
                         rtData.rqWindowAdjust.clear();
                         break;
                         

@@ -27,6 +27,7 @@ public class SDLActivity extends Activity {
     protected void onNewIntent(android.content.Intent intent) {}
     public void onWindowFocusChanged(boolean hasFocus) {}
     public void onBackPressed() {}
+    public static boolean nativeGetHintBoolean(String name, boolean defaultValue) { return false; }
     public boolean dispatchKeyEvent(KeyEvent event) { return false; }
     public boolean dispatchGenericMotionEvent(MotionEvent event) { return false; }
     public void finish() {}

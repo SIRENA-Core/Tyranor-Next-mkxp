@@ -10,6 +10,9 @@ package android.view;
 public final class KeyEvent {
     private KeyEvent() {}
 
+    public static final int ACTION_DOWN = 0;
+    public static final int ACTION_UP = 1;
+    public static final int ACTION_MULTIPLE = 2;
     public static final int KEYCODE_BACK = 4;
     public static final int KEYCODE_0 = 7;
     public static final int KEYCODE_1 = 8;

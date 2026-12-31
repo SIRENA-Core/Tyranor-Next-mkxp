@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -23,6 +24,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.core.diagnostics.DiagnosticTermination;
+import com.core.engine.DoubleBackExit;
 import com.core.engine.EngineHostDiagnostic;
 import com.core.engine.EnginePlayerOrientation;
 import com.core.engine.EngineSessionRegistry;
@@ -68,7 +70,6 @@ import java.util.UUID;
  */
 public final class MkxpActivity extends SDLActivity {
     private static final String TAG = "MkxpHost";
-    private static final long BACK_EXIT_WINDOW_MS = 2_000L;
     private static final long TIMEOUT_TICK_MS = 250L;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -97,7 +98,6 @@ public final class MkxpActivity extends SDLActivity {
     private String sdlLibraryPath;
     private String mainLibraryPath;
     private Runnable startupFailureListener;
-    private long lastBackMs;
     private boolean tickerScheduled;
     private boolean finishDeferred;
     private volatile boolean userRequestedExit;
@@ -793,29 +793,47 @@ public final class MkxpActivity extends SDLActivity {
         super.finish();
     }
 
+    /** Shared implementation for key events and the onBackPressed fallback. */
+    private final MkxpBackKeyPolicy.Callbacks backKeyCallbacks =
+            new MkxpBackKeyPolicy.Callbacks() {
+                @Override public boolean startupFailed() {
+                    return MkxpActivity.this.startupFailed;
+                }
+
+                @Override public boolean cancelEditing() {
+                    return remap != null
+                            && (loadingOverlay == null || !loadingOverlay.isLoading())
+                            && remap.handleBack();
+                }
+
+                @Override public boolean shouldExit() {
+                    return DoubleBackExit.shouldExit(MkxpActivity.this);
+                }
+
+                @Override public void exitFromStartupFailure() {
+                    userRequestedExit = true;
+                    finish();
+                }
+
+                @Override public void exitFromDoubleBack() {
+                    userRequestedExit = true;
+                    if (engineCreated) NativeMkxp.nativeRequestExit();
+                    finish();
+                }
+            };
+
+    /**
+     * Legacy back entry point (gesture navigation / null-view fallback).
+     * Shares the 500ms DoubleBackExit decision with dispatchKeyEvent.
+     */
     @Override
     public void onBackPressed() {
-        if (startupFailed) {
-            userRequestedExit = true;
-            finish();
+        if (isFinishing()) return;
+        if (SDLActivity.nativeGetHintBoolean("SDL_ANDROID_TRAP_BACK_BUTTON", false)) {
+            super.onBackPressed();
             return;
         }
-        if (remap != null && (loadingOverlay == null || !loadingOverlay.isLoading())
-                && remap.handleBack()) {
-            lastBackMs = 0L;
-            return;
-        }
-        final long now = SystemClock.uptimeMillis();
-        if (lastBackMs != 0L && now - lastBackMs <= BACK_EXIT_WINDOW_MS) {
-            userRequestedExit = true;
-            if (engineCreated) NativeMkxp.nativeRequestExit();
-            finish();
-            return;
-        }
-        lastBackMs = now;
-        Toast.makeText(MkxpActivity.this,
-                EngineUiText.get(MkxpActivity.this, R.string.engine_fb_back_again_to_exit),
-                Toast.LENGTH_SHORT).show();
+        MkxpBackKeyPolicy.handleBackPress(backKeyCallbacks);
     }
 
     private void immersive() {
@@ -917,6 +935,7 @@ public final class MkxpActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        DoubleBackExit.clear(this);
         stopTicker();
         if (loadingOverlay != null) loadingOverlay.dispose();
         // Release a native thread blocked in onMessageBox before joining it.
@@ -1077,10 +1096,29 @@ public final class MkxpActivity extends SDLActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // InputRemapController handles gamepad events and consumes them before
-        // SDLSurface sees them, so SDL2 and the remapper never inject twice.
-        if (remap != null && (loadingOverlay == null || !loadingOverlay.isLoading())
+        // System BACK is decided here with the same 500ms DoubleBackExit
+        // window as onBackPressed and the other built-in hosts. Mouse side-key
+        // BACK is consumed silently; the SDL trap-back hint keeps its native
+        // forward path.
+        if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            final boolean trapBack = SDLActivity.nativeGetHintBoolean(
+                    "SDL_ANDROID_TRAP_BACK_BUTTON", false);
+            switch (MkxpBackKeyPolicy.classifyKeyEvent(true, event.getSource(),
+                    event.getAction(), event.getRepeatCount(), trapBack)) {
+                case CONSUME:
+                    return true;
+                case HANDLE_BACK:
+                    MkxpBackKeyPolicy.handleBackPress(backKeyCallbacks);
+                    return true;
+                case PASS_TO_SDL:
+                    break;
+                default:
+                    break;
+            }
+        } else if (remap != null && (loadingOverlay == null || !loadingOverlay.isLoading())
                 && remap.dispatchKeyEvent(event)) {
+            // InputRemapController handles gamepad events and consumes them before
+            // SDLSurface sees them, so SDL2 and the remapper never inject twice.
             return true;
         }
         return super.dispatchKeyEvent(event);
