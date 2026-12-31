@@ -21,30 +21,123 @@ mkxp_find_ndk_elf_tools() {
     return 1
 }
 
-mkxp_verify_load_align() {
-    local readelf="$1" so="$2"
-    local aligns align value
-    aligns="$("$readelf" -lW "$so" | awk '$1 == "LOAD" {print $NF}')"
-    if [ -z "$aligns" ]; then
+mkxp_verify_elf_common() {
+    local readelf="$1" so="$2" min_api="${3:-26}"
+    local header class data type machine osabi
+    header="$("$readelf" -h "$so")"
+    class="$(printf '%s\n' "$header" | awk -F: '/Class:/ {gsub(/ /,"",$2); print $2}')"
+    data="$(printf '%s\n' "$header" | awk -F: '/Data:/ {gsub(/^ +| +$/,"",$2); print $2}')"
+    type="$(printf '%s\n' "$header" | awk -F: '/Type:/ {gsub(/^ +| +$/,"",$2); print $2}')"
+    machine="$(printf '%s\n' "$header" | awk -F: '/Machine:/ {gsub(/^ +| +$/,"",$2); print $2}')"
+    osabi="$(printf '%s\n' "$header" | awk -F: '/OS\/ABI:/ {gsub(/^ +| +$/,"",$2); print $2}')"
+    if [ "$class" != "ELF64" ] || [ "$data" != "2's complement, little endian" ] ||
+       [ "$machine" != "AArch64" ] || [[ "$type" != DYN* ]]; then
+        printf '[verify] ERROR: %s invalid ELF identity class=%s data=%s machine=%s type=%s\n' \
+            "$so" "$class" "$data" "$machine" "$type" >&2
+        return 1
+    fi
+    case "$osabi" in
+        *UNIX*System\ V*|*Android*|*GNU/Linux*|*UNIX*Linux*) ;;
+        *)
+            printf '[verify] ERROR: %s unexpected OS/ABI: %s\n' "$so" "$osabi" >&2
+            return 1
+            ;;
+    esac
+    # Program headers: exact 16 KB LOAD alignment, vaddr/offset congruence, filesz<=memsz.
+    local loads load_align vaddr offset filesz memsz
+    loads="$("$readelf" -lW "$so" | awk '$1 == "LOAD"')"
+    if [ -z "$loads" ]; then
         printf '[verify] ERROR: no LOAD segments found in %s\n' "$so" >&2
         return 1
     fi
-    while IFS= read -r align; do
-        [ -n "$align" ] || continue
-        case "$align" in
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        # readelf -lW columns: Type Offset VirtAddr PhysAddr FileSiz MemSiz Flg Align
+        offset="$(printf '%s\n' "$line" | awk '{print $2}')"
+        vaddr="$(printf '%s\n' "$line" | awk '{print $3}')"
+        filesz="$(printf '%s\n' "$line" | awk '{print $5}')"
+        memsz="$(printf '%s\n' "$line" | awk '{print $6}')"
+        load_align="$(printf '%s\n' "$line" | awk '{print $NF}')"
+        case "$load_align" in
             0x*|[0-9]*) ;;
             *)
-                printf '[verify] ERROR: unparseable LOAD alignment %s in %s\n' "$align" "$so" >&2
+                printf '[verify] ERROR: unparseable LOAD alignment %s in %s\n' "$load_align" "$so" >&2
                 return 1
                 ;;
         esac
-        value=$((align))
-        if [ "$value" -lt 16384 ]; then
-            printf '[verify] ERROR: %s LOAD segment alignment %s is smaller than 16 KB\n' \
-                "$so" "$align" >&2
+        if [ $((load_align)) -ne 16384 ]; then
+            printf '[verify] ERROR: %s LOAD alignment %s is not 0x4000\n' "$so" "$load_align" >&2
             return 1
         fi
-    done <<< "$aligns"
+        if [ $(((vaddr - offset) % 16384)) -ne 0 ]; then
+            printf '[verify] ERROR: %s LOAD vaddr/offset not congruent mod 16 KB (%s %s)\n' \
+                "$so" "$vaddr" "$offset" >&2
+            return 1
+        fi
+        if [ $((filesz)) -gt $((memsz)) ]; then
+            printf '[verify] ERROR: %s LOAD filesz > memsz\n' "$so" >&2
+            return 1
+        fi
+    done <<< "$loads"
+    # Android API note (NT_ANDROID_TYPE_IDENT 1): description data starts with
+    # a little-endian uint32 API level (e.g. "1a 00 00 00" = 26).
+    local notes api="" lo hi
+    notes="$("$readelf" -n "$so" 2>/dev/null || true)"
+    if printf '%s\n' "$notes" | grep -q 'Android'; then
+        local hexbytes
+        hexbytes="$(printf '%s\n' "$notes" | awk '/Android/ {f=1; next} f && /description data:/ {print $3 " " $4; exit}')"
+        if [ -n "$hexbytes" ]; then
+            lo="${hexbytes%% *}"
+            hi="${hexbytes##* }"
+            if [ -n "$lo" ] && [ -n "$hi" ]; then
+                api=$(( (16#$lo) + (16#$hi) * 256 ))
+            fi
+        fi
+    fi
+    if [ -z "$api" ] || [ "$api" -lt "$min_api" ]; then
+        printf '[verify] ERROR: %s missing or too low Android API note (need >= %s, got %s)\n' \
+            "$so" "$min_api" "${api:-none}" >&2
+        return 1
+    fi
+    return 0
+}
+
+mkxp_verify_needed_allowlist() {
+    local so="$1" needed="$2"
+    shift 2
+    local allowed="$*"
+    local lib
+    while IFS= read -r lib; do
+        [ -n "$lib" ] || continue
+        case " $allowed " in
+            *" $lib "*) ;;
+            *)
+                printf '[verify] ERROR: %s unexpected DT_NEEDED: %s\n' "$so" "$lib" >&2
+                return 1
+                ;;
+        esac
+    done <<< "$needed"
+    return 0
+}
+
+mkxp_verify_libcxx_so() {
+    local readelf="$1" nm="$2" so="$3"
+    if [ ! -f "$so" ]; then
+        printf '[verify] ERROR: missing libc++ artifact: %s\n' "$so" >&2
+        return 1
+    fi
+    mkxp_verify_elf_common "$readelf" "$so" 21 || return 1
+    local dynamic soname needed
+    dynamic="$("$readelf" -d "$so")"
+    soname="$(printf '%s\n' "$dynamic" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p' | head -1)"
+    if [ "$soname" != "libc++_shared.so" ]; then
+        printf '[verify] ERROR: %s unexpected SONAME: %s\n' "$so" "'$soname'" >&2
+        return 1
+    fi
+    needed="$(printf '%s\n' "$dynamic" | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p')"
+    mkxp_verify_needed_allowlist "$so" "$needed" \
+        libc.so libm.so libdl.so liblog.so libandroid.so libunwindstack.so libstdc++.so || return 1
+    printf '[verify] %s: SONAME=%s DT_NEEDED=%s\n' "$so" "$soname" "$(printf '%s\n' "$needed" | tr '\n' ' ')"
     return 0
 }
 
@@ -67,7 +160,10 @@ mkxp_verify_sdl2_so() {
         printf '[verify] ERROR: %s forbidden DT_NEEDED present: %s\n' "$so" "$needed" >&2
         return 1
     fi
-    mkxp_verify_load_align "$readelf" "$so" || return 1
+    mkxp_verify_elf_common "$readelf" "$so" 26 || return 1
+    mkxp_verify_needed_allowlist "$so" "$needed" \
+        libdl.so libGLESv1_CM.so libGLESv2.so libOpenSLES.so liblog.so libandroid.so \
+        libc.so libm.so libstdc++.so libc++_shared.so libEGL.so libOpenSLES.so libaaudio.so || return 1
     symbols="$("$nm" -D --defined-only "$so")"
     names="$(printf '%s\n' "$symbols" | awk '{print $NF}')"
     if printf '%s\n' "$symbols" | grep -E 'Java_org_libsdl_(app|app32)_' >/dev/null; then
@@ -131,7 +227,11 @@ mkxp_verify_mkxp_so() {
         printf '[verify] ERROR: %s forbidden DT_NEEDED present: %s\n' "$so" "$needed" >&2
         return 1
     fi
-    mkxp_verify_load_align "$readelf" "$so" || return 1
+    mkxp_verify_elf_common "$readelf" "$so" 26 || return 1
+    mkxp_verify_needed_allowlist "$so" "$needed" \
+        libSDL2_mkxp.so libc++_shared.so libstdc++.so libc.so libm.so libdl.so liblog.so \
+        libandroid.so libOpenSLES.so libGLESv1_CM.so libGLESv2.so libEGL.so libaaudio.so \
+        libOpenSLES.so libunwindstack.so libz.so || return 1
     symbols="$("$nm" -D --defined-only "$so")"
     names="$(printf '%s\n' "$symbols" | awk '{print $NF}')"
     if printf '%s\n' "$names" | grep -Fx 'SDL_main' >/dev/null; then

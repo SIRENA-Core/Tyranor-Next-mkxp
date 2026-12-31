@@ -11,6 +11,14 @@ public final class InputRemapController {
                 EngineThemeColors.Palette theme, InputSink sink, boolean engineDefaultsEnabled) {
             return new InputRemapController();
         }
+        public InputRemapController installNative(Activity activity, ViewGroup container, String gameId,
+                EngineThemeColors.Palette theme, InputSink sink, boolean engineDefaultsEnabled,
+                PointerPassThrough passThrough) {
+            return new InputRemapController();
+        }
+    }
+    public interface PointerPassThrough {
+        boolean onPointerPassThrough(int pointerId, float x, float y);
     }
     public boolean dispatchKeyEvent(KeyEvent event) { return false; }
     public boolean dispatchGenericMotionEvent(MotionEvent event) { return false; }

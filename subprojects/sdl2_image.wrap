@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://github.com/libsdl-org/SDL_image
-revision = release-2.6.3
+revision = d3c6d5963dbe438bcae0e2b6f3d7cfea23d02829
 depth = 1
 clone-recursive = true
 method = cmake

@@ -1,0 +1,75 @@
+name: Android native build
+
+on:
+  workflow_call:
+    outputs:
+      artifact:
+        value: ${{ jobs.native.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/android-checks.yml
+
+  native:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      artifact: ${{ steps.identity.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify checkout identity
+        id: identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "artifact=mkxp-android-arm64-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - name: Prepare Android and host toolchains
+        run: |
+          bash android/ci/install-sdk.sh
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison autoconf automake libtool pkg-config patch nasm zip
+          python -m pip install meson==1.10.1 ninja==1.13.0 cmake==4.2.3
+          ruby -v
+          bison --version
+          meson --version
+          ninja --version
+          cmake --version
+      - uses: actions/cache@v4
+        with:
+          path: subprojects/packagecache
+          key: android-wrap-v2-${{ runner.os }}-${{ hashFiles('subprojects/*.wrap', 'subprojects/packagefiles/**', 'android/sdl2/patches/**') }}
+      - name: Compile MRI, SDL2 and mkxp-z (arm64-v8a, API 26)
+        run: bash android/build-android.sh all
+      - name: Verify ELF and collect artifacts
+        run: |
+          bash android/collect-artifacts.sh "$RUNNER_TEMP/collected"
+          bash android/ci/package.sh "$RUNNER_TEMP/collected" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.identity.outputs.artifact }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: meson-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build-android/meson-logs/*.txt
+          if-no-files-found: ignore
+          retention-days: 7

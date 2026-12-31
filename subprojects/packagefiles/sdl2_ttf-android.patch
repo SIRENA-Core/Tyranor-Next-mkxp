@@ -6,7 +6,7 @@
 
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -12,7 +12,7 @@ project(SDL_ttf C)
+@@ -12,5 +12,5 @@ project(SDL_ttf C)
  
 -if (ANDROID)
 +if (FALSE)

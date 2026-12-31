@@ -1,0 +1,70 @@
+name: Android stable release
+
+on:
+  pull_request:
+    branches: [tyn]
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'tyn-dev' && github.sha == github.event.pull_request.merge_commit_sha
+    uses: ./.github/workflows/android-build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency: android-release-${{ github.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: release
+      - name: Verify assets and publish the exact merge commit
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS
+          jq -e --arg sha "$GITHUB_SHA" '
+            .sourceCommit == $sha and .schema == 1 and .abi == "arm64-v8a" and .api == 26 and
+            .hostApiVersion == 1 and .runtimeDataVersion == 1 and .overlayFormatVersion == 1 and
+            ([.libraries[].name] == ["libmkxp-z.so", "libSDL2_mkxp.so", "libc++_shared.so"]) and
+            .library == "libmkxp-z.so" and .size == .libraries[0].size and .sha256 == .libraries[0].sha256
+          ' manifest.json
+          python3 - <<'PYCHECK'
+          import hashlib, json
+          from pathlib import Path
+          data = json.loads(Path("manifest.json").read_text(encoding="utf-8"))
+          for entry in data["libraries"]:
+              path = Path(entry["name"])
+              if path.stat().st_size != entry["size"] or hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+                  raise SystemExit(f"artifact mismatch: {path.name}")
+          PYCHECK
+          tag="native-arm64-${GITHUB_SHA:0:12}-${GITHUB_RUN_NUMBER}"
+          if gh release view "$tag" --json tagName; then
+            echo "::error::Release $tag already exists; refusing to overwrite"
+            exit 1
+          fi
+          if ! gh api "repos/$GH_REPO/git/refs" --method POST --silent \
+              -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"; then
+            # A retry may find the exact tag left by a failed upload.
+            test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          fi
+          # Draft first so a partial upload failure cannot leave a published
+          # release that blocks retry; assets are never overwritten.
+          if ! gh release view "$tag" --json isDraft --jq '.isDraft' >/dev/null 2>&1; then
+            gh release create "$tag" --draft --verify-tag --title "$tag" \
+              --notes "Android arm64-v8a / API 26. Source: $GITHUB_SHA. Build: $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          fi
+          gh release upload "$tag" \
+            libmkxp-z.so libSDL2_mkxp.so libc++_shared.so manifest.json SHA256SUMS \
+            mkxp-symbols.zip mkxp-source.tar.xz
+          gh release edit "$tag" --draft=false

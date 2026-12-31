@@ -97,6 +97,9 @@ public final class MkxpInputSink implements InputSink {
     private static final int SDL_SCANCODE_KP_0 = 98;
     private static final int SDL_SCANCODE_KP_PERIOD = 99;
     private static final int SDL_SCANCODE_KP_COMMA = 133;
+    // Keyboard scancodes for the virtual scroll wheel are intentionally unmapped:
+    // NativeMkxp has no mouse-wheel JNI entry yet, so SCROLL_UP/SCROLL_DOWN are
+    // consumed without injecting a key that would be misread as PageUp/PageDown.
     private static final int SDL_SCANCODE_APPLICATION = 101;
     private static final int SDL_SCANCODE_POWER = 102;
     private static final int SDL_SCANCODE_KP_EQUALS = 103;
@@ -300,7 +303,8 @@ public final class MkxpInputSink implements InputSink {
             case KeyEvent.KEYCODE_COMMA: return SDL_SCANCODE_COMMA;
             case KeyEvent.KEYCODE_PERIOD: return SDL_SCANCODE_PERIOD;
             case KeyEvent.KEYCODE_SLASH: return SDL_SCANCODE_SLASH;
-            case KeyEvent.KEYCODE_AT: return SDL_SCANCODE_2;
+            // KEYCODE_AT is produced by a Shift+2 gesture; without a Shift modifier
+            // the scancode would reach the game as plain '2', so leave it unmapped.
             case KeyEvent.KEYCODE_CAPS_LOCK: return SDL_SCANCODE_CAPSLOCK;
             case KeyEvent.KEYCODE_NUM_LOCK: return SDL_SCANCODE_NUMLOCKCLEAR;
             case KeyEvent.KEYCODE_SCROLL_LOCK: return SDL_SCANCODE_SCROLLLOCK;

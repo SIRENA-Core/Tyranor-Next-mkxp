@@ -80,6 +80,26 @@ def expected_files() -> dict[Path, bytes]:
     return out
 
 
+def matches_fixture(path: Path, expected: bytes) -> bool:
+    actual = path.read_bytes()
+    if actual == expected:
+        return True
+    # zlib and zlib-ng can encode the same script differently. Require the
+    # exact Marshal envelope and a single complete stream with identical code.
+    if path.stem != "Scripts":
+        return False
+    source = zlib.decompress(ruby_marshal.loads(expected)[0][2])
+    try:
+        compressed = ruby_marshal.loads(actual)[0][2]
+        if not isinstance(compressed, bytes) or actual != ruby_marshal.dumps([[1, "Main", compressed]]):
+            return False
+        stream = zlib.decompressobj()
+        decoded = stream.decompress(compressed, len(source) + 1)
+    except (ValueError, IndexError, TypeError, zlib.error):
+        return False
+    return stream.eof and not stream.unused_data and decoded == source
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="verify generated files without writing")
@@ -93,7 +113,7 @@ def main() -> int:
             if not path.is_file():
                 print(f"MISSING {rel}")
                 changed += 1
-            elif path.read_bytes() != data:
+            elif not matches_fixture(path, data):
                 print(f"STALE   {rel}")
                 changed += 1
             else:

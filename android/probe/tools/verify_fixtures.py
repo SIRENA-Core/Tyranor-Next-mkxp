@@ -76,7 +76,7 @@ def verify_rgss(version: int, ext: str, alias: str, label: str) -> list[str]:
     require(entry[1] == "Main", f"{label}: script name")
     require(isinstance(entry[2], bytes), f"{label}: compressed script must be binary")
     decoded = zlib.decompress(entry[2])
-    source = (root / "scripts" / "main.rb").read_bytes()
+    source = (root / "scripts" / "main.rb").read_text(encoding="utf-8").encode("utf-8")
     require(decoded == source, f"{label}: Scripts pack is stale vs scripts/main.rb")
     text = decoded.decode("utf-8")
     require(all(ord(ch) < 128 for ch in text), f"{label}: fixture script should stay ASCII")
@@ -84,7 +84,8 @@ def verify_rgss(version: int, ext: str, alias: str, label: str) -> list[str]:
     require("System.puts" in text, f"{label}: missing System.puts logging")
 
     # Tyranor EngineScanner markers: hasGameIni && data/*.<ext> -> RPGMAKER alias.
-    require((root / "data" / f"Scripts.{ext}").is_file(), f"{label}: scanner data marker")
+    require(pack.relative_to(root).as_posix().casefold() == f"data/scripts.{ext}",
+            f"{label}: scanner data marker")
     out.append(f"pack={scripts_rel} bytes={len(data)} source_bytes={len(source)} alias={alias}")
 
     wav_path = root / "Audio" / "SE" / "probe_tone.wav"
