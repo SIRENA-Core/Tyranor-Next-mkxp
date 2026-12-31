@@ -33,21 +33,25 @@ echo "[1/2] pure Java gate/launch/lifecycle/timeout/input logic tests"
     android/host/java/com/core/mkxp/MkxpSurfaceState.java \
     android/host/java/com/core/mkxp/MkxpExitReason.java \
     android/host/java/com/core/mkxp/MkxpHostPolicy.java \
+    android/host/java/com/core/mkxp/MkxpBackKeyPolicy.java \
     android/host/java/com/core/mkxp/MkxpShutdownState.java \
     android/host/java/com/core/mkxp/MkxpLaunchSpec.java \
     android/host/java/com/core/mkxp/MkxpMessageBox.java \
     android/host/java/com/core/mkxp/MkxpInputSink.java \
     android/host/java/com/core/mkxp/NativeMkxp.java \
     android/host/tests/pure_stubs/android/view/KeyEvent.java \
+    android/host/tests/pure_stubs/android/view/InputDevice.java \
     android/host/tests/pure_stubs/android/view/Surface.java \
     android/host/tests/compile_stubs/com/core/input/CanonicalKeys.java \
     android/host/tests/compile_stubs/com/core/input/InputSink.java \
     android/host/tests/com/core/mkxp/MkxpHostLogicTest.java \
     android/host/tests/com/core/mkxp/MkxpMessageBoxTest.java \
-    android/host/tests/com/core/mkxp/MkxpInputSinkTest.java
+    android/host/tests/com/core/mkxp/MkxpInputSinkTest.java \
+    android/host/tests/com/core/mkxp/MkxpBackKeyPolicyTest.java
 "$JAVA" -cp "$TMP/logic" com.core.mkxp.MkxpHostLogicTest
 "$JAVA" -cp "$TMP/logic" com.core.mkxp.MkxpMessageBoxTest
 "$JAVA" -cp "$TMP/logic" com.core.mkxp.MkxpInputSinkTest
+"$JAVA" -cp "$TMP/logic" com.core.mkxp.MkxpBackKeyPolicyTest
 
 ANDROID_JAR="${ANDROID_JAR:-}"
 if [ -z "$ANDROID_JAR" ]; then
